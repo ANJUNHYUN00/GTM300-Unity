@@ -1,0 +1,646 @@
+// -----------------------------------------------------------------------------
+//  GTM300RuntimeTuner.cs
+//  글래스를 쓴 채 노트북 화면의 큰 버튼 패널로 레이아웃을 실시간 조정합니다.
+//  아바타와 자막은 각각 좌우·상하·크기를 5단계로만 조절합니다.
+//  저장하면 다음 실행부터 그 값으로 시작합니다.
+// -----------------------------------------------------------------------------
+using System.IO;
+using UnityEngine;
+
+namespace Panacea.GTM300
+{
+    public class GTM300RuntimeTuner : MonoBehaviour
+    {
+        public enum ComponentMode { AvatarOnly = 0, AvatarAndCaption = 1, CaptionOnly = 2 }
+        public enum CaptionMode   { FullSentence = 0, Keywords = 1 }
+        public enum AdjustTarget  { Avatar = 0, Caption = 1 }
+
+        [Header("References")]
+        public Transform avatarObject;
+        public Transform captionObject;
+        public UnityEngine.UI.Text captionText;
+
+        [Header("Caption Content")]
+        [TextArea] public string fullSentence = "안녕하세요, 무엇을 도와드릴까요?";
+        [TextArea] public string keywords     = "인사, 무엇, 도움";
+        [Tooltip("핵심 단어 모드일 때 글자 크기 배율")]
+        public float keywordFontScale = 1.35f;
+
+        [Header("Defaults")]
+        public Vector3 defaultAvatarPosition  = new Vector3(0f, -0.05f, 1.6f);
+        public Vector3 defaultCaptionPosition = new Vector3(0f, -0.47f, 1.6f);
+        public float   defaultAvatarScale     = 1f;
+        public float   defaultCaptionScale    = 1f;
+        public GTM300EyeMode defaultEyeMode       = GTM300EyeMode.LeftOnly;
+        public ComponentMode defaultComponentMode = ComponentMode.AvatarAndCaption;
+        public CaptionMode   defaultCaptionMode   = CaptionMode.FullSentence;
+
+        [Header("5-Step Adjustment")]
+        [Tooltip("기존 저장값과의 호환을 위한 값입니다. 실제 배치는 글래스 눈 카메라의 화면 좌표를 사용합니다.")]
+        public float horizontalStep = 0.40f;
+        [Tooltip("기존 저장값과의 호환을 위한 값입니다. 실제 배치는 글래스 눈 카메라의 화면 좌표를 사용합니다.")]
+        public float verticalStep = 0.10f;
+        [Tooltip("기존 저장값과의 호환을 위한 값입니다. 실제 배치는 글래스 눈 카메라의 화면 좌표를 사용합니다.")]
+        public float captionBelowAvatarDistance = 0.42f;
+        [Header("Glasses Viewport Layout")]
+        [Tooltip("안경 화면 가장자리에서 띄울 안전 여백(0~0.5)입니다.")]
+        [Range(0f, 0.45f)] public float viewportHorizontalPadding = 0.10f;
+        [Range(0f, 1f)] public float avatarViewportCenterY = 0.40f;
+        [Range(0.01f, 0.20f)] public float avatarViewportStep = 0.10f;
+        [Range(0.02f, 0.40f)] public float captionViewportGap = 0.15f;
+        [Range(0.01f, 0.10f)] public float captionViewportGapStep = 0.03f;
+        [Tooltip("크기 1단계의 배율 변화량입니다. 가운데는 기본 크기입니다.")]
+        public float scaleStep = 0.15f;
+
+        [Header("Panel")]
+        public bool showPanel = true;
+        // 저시력 사용자도 1080p 화면에서 편하게 읽고 누를 수 있는 크기입니다.
+        public Rect windowRect = new Rect(24, 24, 1000, 960);
+
+        // ── 상태 ──
+        private Vector3 avatarPos,  captionPos;
+        private float   avatarScale = 1f, captionScale = 1f;
+        // 0=가장 작음/왼쪽/아래, 2=기본(가운데), 4=가장 큼/오른쪽/위.
+        private int avatarHorizontalLevel = 2, avatarVerticalLevel = 2, avatarSizeLevel = 2;
+        private int captionHorizontalLevel = 2, captionVerticalLevel = 2, captionSizeLevel = 2;
+        private GTM300EyeMode eyeMode;
+        private ComponentMode componentMode;
+        private CaptionMode   captionMode;
+        private AdjustTarget  adjustTarget = AdjustTarget.Avatar;
+        private bool eyeApplied;
+        private bool viewportLayoutAppliedAfterEyeCreation;
+
+        private Vector3 avatarBaseScale  = Vector3.one;
+        private Vector3 captionBaseScale = Vector3.one;
+        private int     baseFontSize = 44;
+        private string  message = "";
+
+        private GUISkin skin;
+        private const int WindowId = 30071;
+
+        public static string SavePath => Path.Combine(Application.persistentDataPath, "gtm300_layout.json");
+
+        /// <summary>저장 파일 구조. 에디터 확장에서도 읽습니다.</summary>
+        [System.Serializable]
+        public class SavedLayout
+        {
+            public int version;
+            public float ax, ay, az, aScale;
+            public float cx, cy, cz, cScale;
+            public int eyeMode, componentMode, captionMode;
+            public int avatarHorizontalLevel, avatarVerticalLevel, avatarSizeLevel;
+            public int captionHorizontalLevel, captionVerticalLevel, captionSizeLevel;
+        }
+
+        // =====================================================================
+        private void Start()
+        {
+            if (avatarObject  != null) avatarBaseScale  = avatarObject.localScale;
+            if (captionObject != null) captionBaseScale = captionObject.localScale;
+            if (captionText   != null) baseFontSize     = captionText.fontSize;
+
+            avatarPos     = defaultAvatarPosition;
+            captionPos    = defaultCaptionPosition;
+            avatarScale   = defaultAvatarScale;
+            captionScale  = defaultCaptionScale;
+            eyeMode       = defaultEyeMode;
+            componentMode = defaultComponentMode;
+            captionMode   = defaultCaptionMode;
+
+            ResetLevels();
+
+            Load();
+            Apply();
+
+            Debug.Log($"[GTM300-TUNER] 시작. 저장 위치: {SavePath}");
+            LogState("초기값");
+        }
+
+        // =====================================================================
+        //  키보드
+        // =====================================================================
+        private void Update()
+        {
+            if (!eyeApplied) ApplyEyeMode();   // 눈 카메라는 SetWearableEye 이후에 생깁니다
+
+            // IMU 컨트롤러가 EyeLeft/EyeRight를 Start()에서 만들 수 있으므로,
+            // 생성 직후 실제 글래스 투영 기준으로 반드시 한 번 다시 배치합니다.
+            if (!viewportLayoutAppliedAfterEyeCreation && HasActiveEyeCamera())
+            {
+                Apply();
+                viewportLayoutAppliedAfterEyeCreation = true;
+            }
+
+            bool changed = false;
+
+            if (Input.GetKeyDown(KeyCode.Tab)) SwitchTarget();
+            if (Input.GetKeyDown(KeyCode.M))
+            {
+                componentMode = (ComponentMode)(((int)componentMode + 1) % 3);
+                changed = true;
+            }
+            if (Input.GetKeyDown(KeyCode.K))
+            {
+                captionMode = captionMode == CaptionMode.FullSentence
+                    ? CaptionMode.Keywords
+                    : CaptionMode.FullSentence;
+                changed = true;
+            }
+
+            bool av = adjustTarget == AdjustTarget.Avatar;
+
+            if (Input.GetKeyDown(KeyCode.LeftArrow))  { ChangeHorizontal(av, -1); changed = true; }
+            if (Input.GetKeyDown(KeyCode.RightArrow)) { ChangeHorizontal(av,  1); changed = true; }
+            if (Input.GetKeyDown(KeyCode.DownArrow))  { ChangeVertical(av, -1); changed = true; }
+            if (Input.GetKeyDown(KeyCode.UpArrow))    { ChangeVertical(av,  1); changed = true; }
+            if (Input.GetKeyDown(KeyCode.LeftBracket))  { ChangeSize(av, -1); changed = true; }
+            if (Input.GetKeyDown(KeyCode.RightBracket)) { ChangeSize(av,  1); changed = true; }
+
+            if (Input.GetKeyDown(KeyCode.R)) ResetToDefault();
+            if (Input.GetKeyDown(KeyCode.S)) Save();
+            if (Input.GetKeyDown(KeyCode.H)) showPanel = !showPanel;
+
+            if (changed) { Apply(); LogState("변경"); }
+        }
+
+        private void SwitchTarget()
+        {
+            adjustTarget = adjustTarget == AdjustTarget.Avatar ? AdjustTarget.Caption : AdjustTarget.Avatar;
+            message = $"조정 대상 → {TargetName(adjustTarget)}";
+        }
+
+        private void ChangeHorizontal(bool avatar, int delta)
+        {
+            if (avatar) avatarHorizontalLevel = ClampLevel(avatarHorizontalLevel + delta);
+            else        captionHorizontalLevel = ClampLevel(captionHorizontalLevel + delta);
+        }
+
+        private void ChangeVertical(bool avatar, int delta)
+        {
+            if (avatar) avatarVerticalLevel = ClampLevel(avatarVerticalLevel + delta);
+            else        captionVerticalLevel = ClampLevel(captionVerticalLevel + delta);
+        }
+
+        private void ChangeSize(bool avatar, int delta)
+        {
+            if (avatar) avatarSizeLevel = ClampLevel(avatarSizeLevel + delta);
+            else        captionSizeLevel = ClampLevel(captionSizeLevel + delta);
+        }
+
+        private void ResetLevels()
+        {
+            avatarHorizontalLevel = avatarVerticalLevel = avatarSizeLevel = 2;
+            captionHorizontalLevel = captionVerticalLevel = captionSizeLevel = 2;
+        }
+
+        private void SyncValuesFromLevels()
+        {
+            captionHorizontalLevel = avatarHorizontalLevel;
+
+            var layoutCamera = FindGlassesLayoutCamera();
+            if (layoutCamera != null && avatarObject != null && captionObject != null)
+            {
+                // GTM300의 실제 EyeLeft 보정 투영을 사용합니다.
+                // 그래서 1=좌측 안전 끝, 3=정중앙, 5=우측 안전 끝이 됩니다.
+                float x = Mathf.Lerp(viewportHorizontalPadding, 1f - viewportHorizontalPadding,
+                                     avatarHorizontalLevel / 4f);
+                float avatarY = Mathf.Clamp01(avatarViewportCenterY +
+                                               (avatarVerticalLevel - 2) * avatarViewportStep);
+                float gap = captionViewportGap +
+                            (captionVerticalLevel - 2) * captionViewportGapStep;
+                float captionY = Mathf.Clamp01(avatarY - Mathf.Max(0.04f, gap));
+
+                avatarPos = LocalPointAtViewport(avatarObject.parent, layoutCamera, x, avatarY,
+                                                 defaultAvatarPosition.z);
+                captionPos = LocalPointAtViewport(captionObject.parent, layoutCamera, x, captionY,
+                                                  defaultCaptionPosition.z);
+            }
+            else
+            {
+                // 안경 눈 카메라가 아직 생성되기 전 한 프레임에만 쓰는 안전한 임시값입니다.
+                avatarPos = new Vector3(
+                    defaultAvatarPosition.x + (avatarHorizontalLevel - 2) * horizontalStep,
+                    defaultAvatarPosition.y + (avatarVerticalLevel - 2) * verticalStep,
+                    defaultAvatarPosition.z);
+                float captionGap = captionBelowAvatarDistance + (captionVerticalLevel - 2) * verticalStep;
+                captionPos = new Vector3(avatarPos.x, avatarPos.y - Mathf.Max(0.12f, captionGap), avatarPos.z);
+            }
+            avatarScale = Mathf.Max(0.1f, defaultAvatarScale + (avatarSizeLevel - 2) * scaleStep);
+            captionScale = Mathf.Max(0.1f, defaultCaptionScale + (captionSizeLevel - 2) * scaleStep);
+        }
+
+        private static Camera FindGlassesLayoutCamera()
+        {
+            var leftEye = GameObject.Find("EyeLeft");
+            if (leftEye != null)
+            {
+                var camera = leftEye.GetComponent<Camera>();
+                if (camera != null && camera.enabled) return camera;
+            }
+            var rightEye = GameObject.Find("EyeRight");
+            if (rightEye != null)
+            {
+                var camera = rightEye.GetComponent<Camera>();
+                if (camera != null && camera.enabled) return camera;
+            }
+            return Camera.main;
+        }
+
+        private static bool HasActiveEyeCamera()
+        {
+            var eye = GameObject.Find("EyeLeft") ?? GameObject.Find("EyeRight");
+            return eye != null && eye.GetComponent<Camera>() != null;
+        }
+
+        private static Vector3 LocalPointAtViewport(Transform parent, Camera camera,
+                                                    float x, float y, float depth)
+        {
+            Vector3 worldPoint = camera.ViewportToWorldPoint(new Vector3(x, y, depth));
+            return parent != null ? parent.InverseTransformPoint(worldPoint) : worldPoint;
+        }
+
+        private static int ClampLevel(int value) => Mathf.Clamp(value, 0, 4);
+
+        // =====================================================================
+        //  반영
+        // =====================================================================
+        private void Apply()
+        {
+            SyncValuesFromLevels();
+
+            if (avatarObject != null)
+            {
+                var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
+                if (photo != null) photo.SetHome(avatarPos);
+                else               avatarObject.localPosition = avatarPos;
+                avatarObject.localScale = avatarBaseScale * avatarScale;
+            }
+
+            if (captionObject != null)
+            {
+                captionObject.localPosition = captionPos;
+                captionObject.localScale    = captionBaseScale * captionScale;
+                var canvas = captionObject.GetComponent<Canvas>();
+                if (canvas != null) canvas.worldCamera = FindGlassesLayoutCamera();
+            }
+
+            ApplyCaptionContent();
+            ApplyComponentMode();
+            ApplyEyeMode();
+        }
+
+        private void ApplyCaptionContent()
+        {
+            if (captionText == null) return;
+            captionText.text = CaptionDisplayText;
+            captionText.fontSize = captionMode == CaptionMode.Keywords
+                ? Mathf.RoundToInt(baseFontSize * keywordFontScale)
+                : baseFontSize;
+            var font = GTM300TextUtil.GetFont();
+            if (font != null) captionText.font = font;
+            captionText.enabled = true;
+        }
+
+        /// <summary>음성 자막 모듈도 키워드 모드일 때 이 문구를 유지하도록 사용합니다.</summary>
+        public bool IsKeywordCaptionMode => captionMode == CaptionMode.Keywords;
+        public string CaptionDisplayText => IsKeywordCaptionMode ? keywords : fullSentence;
+
+        private void ApplyComponentMode()
+        {
+            bool showAvatar  = componentMode != ComponentMode.CaptionOnly;
+            bool showCaption = componentMode != ComponentMode.AvatarOnly;
+            if (avatarObject  != null) avatarObject.gameObject.SetActive(showAvatar);
+            if (captionObject != null) captionObject.gameObject.SetActive(showCaption);
+        }
+
+        /// <summary>
+        /// 눈 모드는 GTM300EyeLayout 이 담당합니다.
+        /// (Camera.allCameras 는 꺼진 카메라를 빼고 돌려주므로 직접 찾으면 안 됩니다)
+        /// </summary>
+        private void ApplyEyeMode() { eyeApplied = GTM300EyeLayout.Apply(eyeMode); }
+
+        // =====================================================================
+        //  저장 / 불러오기
+        // =====================================================================
+        public void Save()
+        {
+            var s = new SavedLayout
+            {
+                version = 3,
+                ax = avatarPos.x,  ay = avatarPos.y,  az = avatarPos.z,  aScale = avatarScale,
+                cx = captionPos.x, cy = captionPos.y, cz = captionPos.z, cScale = captionScale,
+                eyeMode = (int)eyeMode, componentMode = (int)componentMode, captionMode = (int)captionMode,
+                avatarHorizontalLevel = avatarHorizontalLevel,
+                avatarVerticalLevel = avatarVerticalLevel,
+                avatarSizeLevel = avatarSizeLevel,
+                captionHorizontalLevel = captionHorizontalLevel,
+                captionVerticalLevel = captionVerticalLevel,
+                captionSizeLevel = captionSizeLevel,
+            };
+
+            try
+            {
+                File.WriteAllText(SavePath, JsonUtility.ToJson(s, true));
+                message = "저장 완료";
+                Debug.Log($"[GTM300-TUNER] 저장 완료 → {SavePath}");
+            }
+            catch (System.Exception e)
+            {
+                message = "저장 실패";
+                Debug.LogError($"[GTM300-TUNER] 저장 실패: {e.Message}");
+            }
+        }
+
+        /// <summary>저장된 값을 불러와 즉시 반영합니다.</summary>
+        public void LoadSaved()
+        {
+            Load();
+            Apply();
+            message = "저장값 불러옴";
+            LogState("저장값 불러옴");
+        }
+
+        /// <summary>기본값으로 되돌리고 즉시 반영합니다.</summary>
+        public void ResetToDefault()
+        {
+            avatarPos    = defaultAvatarPosition;
+            captionPos   = defaultCaptionPosition;
+            avatarScale  = defaultAvatarScale;
+            captionScale = defaultCaptionScale;
+            eyeMode       = defaultEyeMode;
+            componentMode = defaultComponentMode;
+            captionMode   = defaultCaptionMode;
+            eyeApplied = false;
+
+            ResetLevels();
+
+            Apply();
+            message = "기본값으로 되돌림";
+            LogState("기본값으로 되돌림");
+        }
+
+        /// <summary>저장 파일을 읽어 반환합니다. 없으면 null. (에디터에서도 호출 가능)</summary>
+        public static SavedLayout ReadSaved()
+        {
+            try
+            {
+                if (!File.Exists(SavePath)) return null;
+                return JsonUtility.FromJson<SavedLayout>(File.ReadAllText(SavePath));
+            }
+            catch { return null; }
+        }
+
+        private void Load()
+        {
+            var s = ReadSaved();
+            if (s == null) { Debug.Log("[GTM300-TUNER] 저장된 값 없음 → 기본값 사용"); return; }
+
+            // 1~2 버전은 왼쪽 하단을 원점으로 사용했습니다.
+            // 새 안경 화면 좌표 방식에선 의미가 달라 자동 적용하지 않습니다.
+            if (s.version < 3)
+            {
+                Debug.Log("[GTM300-TUNER] 이전 레이아웃은 무시하고 새 화면 중앙 기준을 사용합니다.");
+                return;
+            }
+
+            eyeMode       = (GTM300EyeMode)Mathf.Clamp(s.eyeMode, 0, 2);
+            componentMode = (ComponentMode)Mathf.Clamp(s.componentMode, 0, 2);
+            captionMode   = (CaptionMode)Mathf.Clamp(s.captionMode, 0, 1);
+            eyeApplied = false;
+
+            if (s.version >= 2)
+            {
+                avatarHorizontalLevel = ClampLevel(s.avatarHorizontalLevel);
+                avatarVerticalLevel = ClampLevel(s.avatarVerticalLevel);
+                avatarSizeLevel = ClampLevel(s.avatarSizeLevel);
+                captionHorizontalLevel = ClampLevel(s.captionHorizontalLevel);
+                captionVerticalLevel = ClampLevel(s.captionVerticalLevel);
+                captionSizeLevel = ClampLevel(s.captionSizeLevel);
+            }
+            else
+            {
+                // 이전 슬라이더 저장값도 가장 가까운 5단계로 한 번만 변환합니다.
+                avatarHorizontalLevel = LevelFrom(s.ax, defaultAvatarPosition.x, horizontalStep);
+                avatarVerticalLevel = LevelFrom(s.ay, defaultAvatarPosition.y, verticalStep);
+                avatarSizeLevel = LevelFrom(s.aScale, defaultAvatarScale, scaleStep);
+                captionHorizontalLevel = LevelFrom(s.cx, defaultCaptionPosition.x, horizontalStep);
+                captionVerticalLevel = LevelFrom(s.cy, defaultCaptionPosition.y, verticalStep);
+                captionSizeLevel = LevelFrom(s.cScale, defaultCaptionScale, scaleStep);
+            }
+        }
+
+        private static int LevelFrom(float value, float centre, float step)
+        {
+            if (step <= 0f) return 2;
+            return ClampLevel(Mathf.RoundToInt((value - centre) / step) + 2);
+        }
+
+        // =====================================================================
+        //  화면 패널
+        // =====================================================================
+        private void OnGUI()
+        {
+            if (!showPanel) return;
+
+            EnsureSkin();
+            GUI.skin = skin;
+            windowRect = GUI.Window(WindowId, windowRect, DrawWindow, "아바타 · 자막 표시와 배치");
+            GUI.skin = null;
+        }
+
+        /// <summary>
+        /// Unity 내장 GUI 폰트에는 한글 글리프가 없습니다.
+        /// OS 폰트를 넣어주지 않으면 패널 글자가 전부 네모로 나옵니다.
+        /// </summary>
+        private void EnsureSkin()
+        {
+            if (skin != null) return;
+
+            skin = Instantiate(GUI.skin);
+            var font = GTM300TextUtil.GetFont();
+            if (font != null) skin.font = font;
+
+            skin.label.fontSize = skin.box.fontSize = 24;
+            skin.button.fontSize = 23;
+            skin.window.fontSize = 30;
+            skin.window.fontStyle = FontStyle.Bold;
+            skin.label.normal.textColor = new Color(0.90f, 0.90f, 0.90f);
+            skin.window.padding = new RectOffset(28, 28, 54, 28);
+        }
+
+        private void DrawWindow(int id)
+        {
+            bool changed = false;
+
+            GUILayout.Label("무엇을 표시할까요?", SectionStyle());
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(componentMode == ComponentMode.AvatarAndCaption, "아바타 + 자막", 58))
+            {
+                componentMode = ComponentMode.AvatarAndCaption;
+                message = "아바타와 자막을 함께 표시";
+                changed = true;
+            }
+            if (ChoiceButton(componentMode == ComponentMode.AvatarOnly, "아바타만", 58))
+            {
+                componentMode = ComponentMode.AvatarOnly;
+                message = "아바타만 표시";
+                changed = true;
+            }
+            if (ChoiceButton(componentMode == ComponentMode.CaptionOnly, "자막만", 58))
+            {
+                componentMode = ComponentMode.CaptionOnly;
+                message = "자막만 표시";
+                changed = true;
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(14);
+
+            GUILayout.Label("자막 내용", SectionStyle());
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(captionMode == CaptionMode.FullSentence, "전체 문장", 58))
+            {
+                captionMode = CaptionMode.FullSentence;
+                message = "전체 문장 자막";
+                changed = true;
+            }
+            if (ChoiceButton(captionMode == CaptionMode.Keywords, "핵심 키워드", 58))
+            {
+                captionMode = CaptionMode.Keywords;
+                message = "핵심 키워드 자막";
+                changed = true;
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(18);
+
+            GUILayout.Label("어떤 요소를 조정할까요?", SectionStyle());
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(adjustTarget == AdjustTarget.Avatar, "아바타", 64))
+            {
+                adjustTarget = AdjustTarget.Avatar;
+                message = "아바타 조정 중";
+            }
+            if (ChoiceButton(adjustTarget == AdjustTarget.Caption, "자막", 64))
+            {
+                adjustTarget = AdjustTarget.Caption;
+                message = "자막 조정 중";
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Space(18);
+
+            bool av = adjustTarget == AdjustTarget.Avatar;
+            int horizontal = av ? avatarHorizontalLevel : captionHorizontalLevel;
+            int vertical = av ? avatarVerticalLevel : captionVerticalLevel;
+            int size = av ? avatarSizeLevel : captionSizeLevel;
+
+            if (av)
+            {
+                changed |= FiveStepRow("좌우 위치 (화면 전체)", new[] { "왼쪽 끝", "왼쪽", "가운데", "오른쪽", "오른쪽 끝" }, ref horizontal);
+            }
+            else
+            {
+                GUILayout.Label("좌우 위치   아바타와 함께 이동", SectionStyle());
+            }
+            GUILayout.Space(14);
+            changed |= FiveStepRow(
+                av ? "상하 위치" : "아바타와의 간격",
+                av
+                    ? new[] { "아래", "조금 아래", "가운데", "조금 위", "위" }
+                    : new[] { "가깝게", "조금 가깝게", "기본", "조금 멀리", "멀리" },
+                ref vertical);
+            GUILayout.Space(14);
+            changed |= FiveStepRow("크기", new[] { "작게", "조금 작게", "기본", "조금 크게", "크게" }, ref size);
+
+            if (av)
+            {
+                avatarHorizontalLevel = horizontal;
+                avatarVerticalLevel = vertical;
+                avatarSizeLevel = size;
+            }
+            else
+            {
+                captionHorizontalLevel = horizontal;
+                captionVerticalLevel = vertical;
+                captionSizeLevel = size;
+            }
+
+            GUILayout.Space(24);
+
+            // ── 저장 ──
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("저장", GUILayout.Height(58)))            Save();
+            if (GUILayout.Button("저장값 불러오기", GUILayout.Height(58))) LoadSaved();
+            if (GUILayout.Button("가운데 / 기본값", GUILayout.Height(58))) ResetToDefault();
+            GUILayout.EndHorizontal();
+
+            if (!string.IsNullOrEmpty(message)) GUILayout.Label(message);
+
+            GUILayout.Space(16);
+            var small = new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true };
+            small.normal.textColor = new Color(0.62f, 0.62f, 0.62f);
+            GUILayout.Label("아바타의 좌우 5단계는 화면 왼쪽 끝부터 오른쪽 끝까지입니다. 자막은 항상 아바타 바로 아래를 따라갑니다.", small);
+            GUILayout.Label("키보드: Tab 대상 전환 · M 표시 모드 · K 자막 내용 · ←→↑↓ 단계 이동 · [ / ] 크기 · S 저장 · R 기본값 · H 패널 숨기기", small);
+
+            if (changed) { Apply(); LogState("패널"); }
+
+            GUI.DragWindow(new Rect(0, 0, windowRect.width, 28));
+        }
+
+        private static GUIStyle SectionStyle()
+        {
+            var style = new GUIStyle(GUI.skin.label) { fontSize = 24, fontStyle = FontStyle.Bold };
+            style.normal.textColor = new Color(0.68f, 0.88f, 1.00f);
+            return style;
+        }
+
+        private static bool ChoiceButton(bool selected, string label, float height)
+        {
+            var previous = GUI.backgroundColor;
+            GUI.backgroundColor = selected ? new Color(0.16f, 0.62f, 0.93f) : new Color(0.18f, 0.25f, 0.34f);
+            bool clicked = GUILayout.Button(label, GUILayout.Height(height), GUILayout.ExpandWidth(true));
+            GUI.backgroundColor = previous;
+            return clicked && !selected;
+        }
+
+        private static bool FiveStepRow(string label, string[] labels, ref int level)
+        {
+            int before = level;
+            GUILayout.Label(label + "   " + (level + 1) + " / 5", SectionStyle());
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < 5; i++)
+            {
+                var previous = GUI.backgroundColor;
+                GUI.backgroundColor = i == level
+                    ? (i == 2 ? new Color(0.25f, 0.72f, 0.63f) : new Color(0.16f, 0.62f, 0.93f))
+                    : new Color(0.18f, 0.25f, 0.34f);
+                if (GUILayout.Button((i + 1) + "\n" + labels[i], GUILayout.Height(80), GUILayout.ExpandWidth(true)))
+                    level = i;
+                GUI.backgroundColor = previous;
+            }
+            GUILayout.EndHorizontal();
+            return before != level;
+        }
+
+        // =====================================================================
+        private static string TargetName(AdjustTarget t) => t == AdjustTarget.Avatar ? "아바타" : "자막";
+
+        private static string ComponentName(ComponentMode m)
+        {
+            switch (m)
+            {
+                case ComponentMode.AvatarOnly:  return "아바타만";
+                case ComponentMode.CaptionOnly: return "자막만";
+                default:                        return "아바타+자막";
+            }
+        }
+
+        private static string CaptionName(CaptionMode m) => m == CaptionMode.Keywords ? "핵심 단어" : "모든 문장";
+
+        private void LogState(string tag)
+        {
+            Debug.Log($"[GTM300-TUNER] {tag}  구성={ComponentName(componentMode)}  자막={CaptionName(captionMode)}  " +
+                      $"눈={eyeMode}  대상={TargetName(adjustTarget)}  " +
+                      $"아바타=({avatarPos.x:F2},{avatarPos.y:F2},{avatarPos.z:F2})x{avatarScale:F2}  " +
+                      $"자막=({captionPos.x:F2},{captionPos.y:F2},{captionPos.z:F2})x{captionScale:F2}");
+        }
+    }
+}

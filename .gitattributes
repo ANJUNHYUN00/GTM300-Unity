@@ -1,0 +1,2 @@
+Assets/Plugins/x86_64/opencv_world341.dll filter=lfs diff=lfs merge=lfs -text
+Assets/Plugins/iOS/libMaxstAR.a filter=lfs diff=lfs merge=lfs -text
