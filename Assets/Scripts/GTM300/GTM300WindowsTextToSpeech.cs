@@ -167,22 +167,18 @@ namespace Panacea.GTM300
             var previousSkin = GUI.skin;
             EnsureDesktopSkin();
             GUI.skin = desktopSkin;
-            GUI.Box(new Rect(Screen.width - 310f, 308f, 280f, 68f),
+            GUI.Box(new Rect(Screen.width - 326f, 340f, 300f, 68f),
                 "Windows TTS\n" + StatusMessage);
-            if (IsAvailable && GUI.Button(new Rect(Screen.width - 166f, 382f, 136f, 34f), "음성 중지")) StopSpeaking();
+            if (IsAvailable && GUI.Button(new Rect(Screen.width - 162f, 414f, 136f, 34f), "음성 중지")) StopSpeaking();
             GUI.skin = previousSkin;
         }
 
         private void EnsureDesktopSkin()
         {
             if (desktopSkin != null) return;
-            desktopSkin = Instantiate(GUI.skin);
-            var font = GTM300TextUtil.GetFont();
-            if (font != null) desktopSkin.font = font;
-            desktopSkin.box.fontSize = 14;
+            desktopSkin = GTM300DesktopUi.CreateSkin(14, 15, 14);
             desktopSkin.box.alignment = TextAnchor.MiddleCenter;
             desktopSkin.box.wordWrap = true;
-            desktopSkin.button.fontSize = 15;
         }
 
         private void OnDestroy()

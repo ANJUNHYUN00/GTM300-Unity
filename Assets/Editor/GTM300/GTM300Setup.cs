@@ -1132,10 +1132,12 @@ namespace Panacea.GTM300.EditorTools
         //  8. 사진 아바타 데모 (화면 중앙 기준, 실행 즉시 표시)
         // =====================================================================
         public const string AvatarTexturePath = "Assets/GTM300/Textures/avatar_01.png";
+        private const string KeywordDictionaryAssetPath = "Assets/Resources/GTM300KeywordDictionary.asset";
 
         [MenuItem("GTM300/8. 사진 아바타 데모 씬 생성", false, 73)]
         public static void BuildPhotoAvatarScene()
         {
+            EnsureKeywordDictionary(false);
             var arCameraPrefab = FindPrefab("ARCamera");
             if (arCameraPrefab == null)
             {
@@ -1244,10 +1246,33 @@ namespace Panacea.GTM300.EditorTools
 
             Debug.Log($"[GTM300] 사진 아바타 데모 생성 완료: {scenePath}\n" +
                       $"  - 이미지: {AvatarTexturePath} ({tex.width}x{tex.height})\n" +
-                      "  - 왼쪽 하단에 고정, 실행 즉시 표시됩니다 (마커/카메라 불필요)\n" +
-                      "  - Tab 조정대상(아바타/자막)  방향키 이동  Q,E 거리  [,] 크기\n" +
-                      "    C 구성요소(아바타만/아바타+자막/자막만)  V 자막내용(문장/핵심단어)\n    1 양안, 2 왼쪽눈만(한 명), 3 오른쪽눈만 / S 저장 / R 초기화\n" +
+                       "  - 화면 중앙 기준으로 실행 즉시 표시됩니다 (마커/카메라 불필요)\n" +
+                       "  - Tab 조정대상(아바타/자막) · M 표시 모드 · K 자막 내용\n" +
+                       "    방향키 위치 · [,] 크기 · S 저장 · R 초기화 · H 패널 숨기기\n" +
                       "  - Build Settings 0번에 등록했습니다");
+        }
+
+        [MenuItem("GTM300/8b. 키워드 사전 생성 또는 열기", false, 74)]
+        public static void OpenKeywordDictionary()
+        {
+            var dictionary = EnsureKeywordDictionary(true);
+            if (dictionary == null) return;
+
+            Selection.activeObject = dictionary;
+            EditorGUIUtility.PingObject(dictionary);
+        }
+
+        private static GTM300KeywordDictionary EnsureKeywordDictionary(bool logResult)
+        {
+            var dictionary = AssetDatabase.LoadAssetAtPath<GTM300KeywordDictionary>(KeywordDictionaryAssetPath);
+            if (dictionary != null) return dictionary;
+
+            dictionary = ScriptableObject.CreateInstance<GTM300KeywordDictionary>();
+            AssetDatabase.CreateAsset(dictionary, KeywordDictionaryAssetPath);
+            AssetDatabase.SaveAssets();
+            if (logResult)
+                Debug.Log($"[GTM300-KEYWORD] 키워드 사전 생성: {KeywordDictionaryAssetPath}");
+            return dictionary;
         }
 
         /// <summary>
@@ -1291,8 +1316,14 @@ namespace Panacea.GTM300.EditorTools
         public static void Diagnose()
         {
             var sb = new System.Text.StringBuilder();
+            const string expectedUnityVersion = "2022.3.62f1";
+            const string photoAvatarScenePath = SceneFolder + "/GTM300_PhotoAvatar.unity";
+            bool photoAvatarInBuild = EditorBuildSettings.scenes.Any(x => x.enabled && x.path == photoAvatarScenePath);
+
             sb.AppendLine("===== GTM300 설치 상태 =====");
             sb.AppendLine($"Unity              : {Application.unityVersion}");
+            sb.AppendLine($"Unity 권장 버전    : {expectedUnityVersion} " +
+                          (Application.unityVersion.StartsWith(expectedUnityVersion) ? "(일치)" : "(버전 확인 필요)"));
             sb.AppendLine($"Package Name       : {PlayerSettings.GetApplicationIdentifier(BuildTargetGroup.Android)}");
             sb.AppendLine($"Api Compatibility  : {PlayerSettings.GetApiCompatibilityLevel(BuildTargetGroup.Standalone)}");
             sb.AppendLine($"ARCamera prefab    : {(FindPrefab("ARCamera") != null ? "OK" : "없음")}");
@@ -1300,6 +1331,15 @@ namespace Panacea.GTM300.EditorTools
             sb.AppendLine($"Configuration      : {(FindConfigurationAsset() != null ? AssetDatabase.GetAssetPath(FindConfigurationAsset()) : "없음")}");
             sb.AppendLine($"ImageTrackerSample : {(FindTypeByScriptName("ImageTrackerSample") != null ? "OK" : "없음")}");
             sb.AppendLine($"PanaceaDevice      : {(FindTypeByScriptName("PanaceaDevice") != null ? "OK" : "없음")}");
+            sb.AppendLine("----- 음성·자막 파이프라인 -----");
+            sb.AppendLine($"사진 아바타 씬    : {(AssetDatabase.LoadAssetAtPath<SceneAsset>(photoAvatarScenePath) != null ? "OK" : "없음")}");
+            sb.AppendLine($"Build Settings     : {(photoAvatarInBuild ? "사진 아바타 씬 등록됨" : "사진 아바타 씬 미등록")}");
+            sb.AppendLine($"음성 자막         : {(FindTypeByScriptName("GTM300KoreanSpeechCaption") != null ? "OK" : "없음")}");
+            sb.AppendLine($"키워드 추출       : {(FindTypeByScriptName("GTM300KoreanKeywordExtractor") != null ? "OK" : "없음")}");
+            sb.AppendLine($"키워드 사전       : {(AssetDatabase.LoadAssetAtPath<GTM300KeywordDictionary>(KeywordDictionaryAssetPath) != null ? "OK" : "없음")}");
+            sb.AppendLine($"Windows TTS        : {(FindTypeByScriptName("GTM300WindowsTextToSpeech") != null ? "OK" : "없음")}");
+            sb.AppendLine($"상태 패널         : {(FindTypeByScriptName("GTM300SystemStatusPanel") != null ? "OK" : "없음")}");
+            sb.AppendLine("실행 후 F5(마이크), F6(예시 자막), F8(상태 패널)로 전체 흐름을 확인하세요.");
             Debug.Log(sb.ToString());
         }
     }

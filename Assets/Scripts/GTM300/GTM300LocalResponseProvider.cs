@@ -91,7 +91,7 @@ namespace Panacea.GTM300
             var previousSkin = GUI.skin;
             EnsureDesktopSkin();
             GUI.skin = desktopSkin;
-            GUI.Box(new Rect(Screen.width - 310f, 222f, 280f, 78f),
+            GUI.Box(new Rect(Screen.width - 326f, 252f, 300f, 78f),
                 "응답 준비됨 (TTS 연결 대기)\n" + LastResponse.Text);
             GUI.skin = previousSkin;
         }
@@ -99,10 +99,7 @@ namespace Panacea.GTM300
         private void EnsureDesktopSkin()
         {
             if (desktopSkin != null) return;
-            desktopSkin = Instantiate(GUI.skin);
-            var font = GTM300TextUtil.GetFont();
-            if (font != null) desktopSkin.font = font;
-            desktopSkin.box.fontSize = 14;
+            desktopSkin = GTM300DesktopUi.CreateSkin(14, 16, 14);
             desktopSkin.box.alignment = TextAnchor.MiddleCenter;
             desktopSkin.box.wordWrap = true;
         }

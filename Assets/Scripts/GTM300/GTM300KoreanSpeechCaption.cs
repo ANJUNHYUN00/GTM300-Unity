@@ -27,6 +27,9 @@ namespace Panacea.GTM300
         [TextArea] public string waitingCaption = "버튼을 누르고 말씀해 주세요.";
         [Tooltip("자막에 테두리를 넣어 밝은 배경에서도 읽기 쉽게 만듭니다.")]
         public bool improveCaptionReadability = true;
+        [Tooltip("자막 뒤에 반투명 배경 카드를 표시해 글래스 화면에서 대비를 높입니다.")]
+        public bool useCaptionBackdrop = true;
+        public Color captionBackdropColor = new Color(0.02f, 0.04f, 0.08f, 0.72f);
 
         [Header("Push To Talk")]
         [Tooltip("이 키를 누르고 있는 동안만 듣습니다.")]
@@ -40,6 +43,8 @@ namespace Panacea.GTM300
         public string preferredMicrophoneName = "";
         [Tooltip("정확한 이름이 없을 때 글래스 마이크 후보를 찾는 키워드입니다.")]
         public string[] preferredMicrophoneKeywords = { "GTM", "PANACEA", "USB Audio", "USB PnP" };
+        [Tooltip("켜면 글래스 마이크 후보가 감지되지 않을 때 음성 인식을 시작하지 않습니다. Windows 기본 입력도 글래스 마이크로 설정해야 합니다.")]
+        public bool requireGlassesMicrophone = true;
 
         [Header("Test Mode")]
         [Tooltip("마이크 없이도 자막 배치와 다음 단계 연결을 확인할 수 있습니다.")]
@@ -54,6 +59,7 @@ namespace Panacea.GTM300
         public string LastRecognizedText { get; private set; } = "";
         public string StatusMessage { get; private set; } = "준비 중";
         public string PreferredMicrophoneDevice { get; private set; } = "";
+        public bool IsRecognizerReady => initialized;
         public bool IsGlassesMicrophoneDetected => !string.IsNullOrEmpty(PreferredMicrophoneDevice);
 
         /// <summary>최종 인식 문장이 나왔을 때 호출됩니다. 이후 응답/TTS 단계의 연결점입니다.</summary>
@@ -70,8 +76,28 @@ namespace Panacea.GTM300
         {
             "안녕하세요. 무엇을 도와드릴까요?",
             "오늘 오후 두 시에 회의가 있습니다.",
+            "환자 상태를 확인해 주세요.",
+            "약물 복용 시간을 알려 주세요.",
+            "내일 오전 열 시에 진료가 있습니다.",
+            "회의실 위치를 다시 안내해 주세요.",
+            "혈압 수치를 기록해 주세요.",
+            "검사 결과를 확인하고 싶습니다.",
+            "보호자에게 연락해 주세요.",
+            "응급 상황이 발생했습니다.",
+            "체온과 맥박을 측정해 주세요.",
+            "다음 예약 일정을 알려 주세요.",
+            "처방전을 다시 확인해 주세요.",
+            "현재 위치에서 길을 안내해 주세요.",
+            "안전 장비를 점검해 주세요.",
+            "작업 순서를 다시 설명해 주세요.",
+            "오류 메시지를 확인해 주세요.",
+            "필요한 도구를 가져다 주세요.",
+            "글래스 배터리 상태를 확인해 주세요.",
             "이 문장은 조금 더 길어서 자막 줄바꿈과 가독성을 확인합니다.",
         };
+
+        /// <summary>키워드 검증과 런타임 F6 테스트가 공유하는 기본 발화입니다.</summary>
+        public static System.Collections.Generic.IReadOnlyList<string> DefaultTestPhrases => TestPhrases;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AttachToPhotoAvatarScene()
@@ -82,14 +108,29 @@ namespace Panacea.GTM300
 
             var host = GameObject.Find("GTM300Controller");
             if (host == null) host = new GameObject("GTM300VoiceCaptionController");
-            if (host.GetComponent<GTM300KoreanSpeechCaption>() != null) return;
 
             var router = host.GetComponent<GTM300SpeechResultRouter>();
             if (router == null) router = host.AddComponent<GTM300SpeechResultRouter>();
+            if (host.GetComponent<GTM300KoreanKeywordExtractor>() == null)
+                host.AddComponent<GTM300KoreanKeywordExtractor>();
             if (host.GetComponent<GTM300LocalResponseProvider>() == null)
                 host.AddComponent<GTM300LocalResponseProvider>();
             if (host.GetComponent<GTM300WindowsTextToSpeech>() == null)
                 host.AddComponent<GTM300WindowsTextToSpeech>();
+            if (host.GetComponent<GTM300SystemStatusPanel>() == null)
+                host.AddComponent<GTM300SystemStatusPanel>();
+
+            // 이전 버전에서 생성한 씬에도 새 키워드 추출기를 연결합니다.
+            // 이미 음성 자막이 있더라도 여기서 끝내면 안 됩니다.
+            var existing = host.GetComponent<GTM300KoreanSpeechCaption>();
+            if (existing != null)
+            {
+                existing.resultRouter = router;
+                if (existing.captionText == null)
+                    existing.captionText = caption.GetComponentInChildren<Text>(true);
+                return;
+            }
+
             var component = host.AddComponent<GTM300KoreanSpeechCaption>();
             component.captionText = caption.GetComponentInChildren<Text>(true);
             component.resultRouter = router;
@@ -110,6 +151,7 @@ namespace Panacea.GTM300
 
             if (Input.GetKeyDown(pushToTalkKey)) BeginListening();
             if (Input.GetKeyUp(pushToTalkKey)) EndListening();
+            if (Input.GetKeyDown(KeyCode.F5)) RefreshMicrophoneStatus();
             if (showTestControls && Input.GetKeyDown(KeyCode.F6)) ShowNextTestPhrase();
             if (showTestControls && Input.GetKeyDown(KeyCode.F7)) ResetCaption();
         }
@@ -119,10 +161,18 @@ namespace Panacea.GTM300
         {
             if (!initialized || IsListening) return;
 
+            FindPreferredMicrophone();
+            if (requireGlassesMicrophone && !IsGlassesMicrophoneDetected)
+            {
+                StatusMessage = "글래스 마이크 후보가 없습니다. 연결 후 F5로 다시 확인해 주세요.";
+                SetCaption(StatusMessage, CaptionVisualState.Error);
+                Debug.LogWarning("[GTM300-STT] 글래스 마이크 필수 모드: 후보 장치를 찾지 못해 인식을 시작하지 않았습니다.");
+                return;
+            }
+
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             try
             {
-                FindPreferredMicrophone();
                 recognizer.Start();
                 IsListening = true;
                 StatusMessage = IsGlassesMicrophoneDetected
@@ -210,10 +260,12 @@ namespace Panacea.GTM300
 
             LastRecognizedText = text.Trim();
             StatusMessage = "인식 완료";
-            SetCaption(LastRecognizedText, CaptionVisualState.Final);
             Debug.Log($"[GTM300-STT] 결과 ({confidence}): {LastRecognizedText}");
             OnFinalResult?.Invoke(LastRecognizedText);
             resultRouter?.Publish(LastRecognizedText, GTM300SpeechResultSource.Dictation);
+            // 수신기가 키워드를 계산한 뒤 렌더링해야 이전 결과가 잠시 보이거나
+            // GTM300RuntimeTuner가 설정한 상태 헤더가 사라지지 않습니다.
+            SetCaption(LastRecognizedText, CaptionVisualState.Final);
         }
 
         private void OnComplete(DictationCompletionCause cause)
@@ -286,6 +338,15 @@ namespace Panacea.GTM300
             }
         }
 
+        /// <summary>연결 상태를 다시 읽습니다. F5 또는 UI 버튼에서 호출할 수 있습니다.</summary>
+        public void RefreshMicrophoneStatus()
+        {
+            FindPreferredMicrophone();
+            StatusMessage = IsGlassesMicrophoneDetected
+                ? "글래스 마이크 후보를 감지했습니다. Windows 기본 입력 설정을 확인해 주세요."
+                : "글래스 마이크 후보를 찾지 못했습니다. 연결 후 다시 확인해 주세요.";
+        }
+
         private bool MatchesPreferredMicrophone(string device)
         {
             if (string.IsNullOrEmpty(device)) return false;
@@ -315,6 +376,27 @@ namespace Panacea.GTM300
             if (outline == null) outline = captionText.gameObject.AddComponent<Outline>();
             outline.effectColor = new Color(0f, 0f, 0f, 0.9f);
             outline.effectDistance = new Vector2(2f, -2f);
+
+            var shadow = captionText.GetComponent<Shadow>();
+            if (shadow == null) shadow = captionText.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
+            shadow.effectDistance = new Vector2(0f, -3f);
+
+            var panel = captionText.transform.parent;
+            if (panel == null) return;
+
+            var backdrop = panel.GetComponent<Image>();
+            if (useCaptionBackdrop)
+            {
+                if (backdrop == null) backdrop = panel.gameObject.AddComponent<Image>();
+                backdrop.color = captionBackdropColor;
+                backdrop.raycastTarget = false;
+                backdrop.enabled = true;
+            }
+            else if (backdrop != null)
+            {
+                backdrop.enabled = false;
+            }
         }
 
         private enum CaptionVisualState { Waiting, Listening, Final, Error, Test }
@@ -331,6 +413,27 @@ namespace Panacea.GTM300
                 ? tuner.CaptionDisplayText
                 : text;
             captionText.text = $"<size=24>{header}</size>\n{body}";
+            ApplyCaptionStateColor(state);
+        }
+
+        private void ApplyCaptionStateColor(CaptionVisualState state)
+        {
+            if (!useCaptionBackdrop || captionText == null || captionText.transform.parent == null) return;
+
+            var backdrop = captionText.transform.parent.GetComponent<Image>();
+            if (backdrop == null || !backdrop.enabled) return;
+
+            Color emphasis;
+            switch (state)
+            {
+                case CaptionVisualState.Listening: emphasis = new Color(0.08f, 0.45f, 0.62f, captionBackdropColor.a); break;
+                case CaptionVisualState.Error:     emphasis = new Color(0.55f, 0.16f, 0.12f, captionBackdropColor.a); break;
+                case CaptionVisualState.Test:      emphasis = new Color(0.27f, 0.16f, 0.52f, captionBackdropColor.a); break;
+                case CaptionVisualState.Final:     emphasis = new Color(0.08f, 0.32f, 0.38f, captionBackdropColor.a); break;
+                default:                           emphasis = captionBackdropColor; break;
+            }
+
+            backdrop.color = Color.Lerp(captionBackdropColor, emphasis, 0.55f);
         }
 
         private static Color CaptionColor(CaptionVisualState state)
@@ -363,8 +466,9 @@ namespace Panacea.GTM300
             string text = TestPhrases[next];
             LastRecognizedText = text;
             StatusMessage = "테스트 자막 표시 중";
-            SetCaption(text, CaptionVisualState.Test);
             if (publishTestResults) resultRouter?.Publish(text, GTM300SpeechResultSource.Test);
+            // Publish가 키워드 추출까지 끝낸 다음 최신 표시값으로 다시 그립니다.
+            SetCaption(text, CaptionVisualState.Test);
         }
 
         private void ResetCaption()
@@ -382,7 +486,12 @@ namespace Panacea.GTM300
             EnsureDesktopSkin();
             GUI.skin = desktopSkin;
 
-            var rect = new Rect(Screen.width - 310f, 22f, 280f, 48f);
+            var card = new Rect(Screen.width - 326f, 16f, 300f, showTestControls ? 226f : 164f);
+            GUI.Box(card, GUIContent.none);
+            GUI.Label(new Rect(card.x + 16f, card.y + 12f, card.width - 32f, 24f),
+                "음성 입력", GTM300DesktopUi.MakeTitleStyle(18));
+
+            var rect = new Rect(card.x + 16f, card.y + 42f, card.width - 32f, 48f);
             var previous = GUI.backgroundColor;
             GUI.backgroundColor = IsListening ? new Color(0.85f, 0.28f, 0.25f) : new Color(0.16f, 0.62f, 0.93f);
             string label = IsListening ? "■ 듣기 중지" : "● 듣기 시작";
@@ -393,19 +502,22 @@ namespace Panacea.GTM300
             }
             GUI.backgroundColor = previous;
 
-            GUI.Label(new Rect(Screen.width - 310f, 76f, 280f, 44f), StatusMessage);
+            GUI.Label(new Rect(card.x + 16f, card.y + 96f, card.width - 32f, 32f), StatusMessage,
+                GTM300DesktopUi.MakeMetaStyle(14));
             string micLabel = IsGlassesMicrophoneDetected
-                ? "글래스 마이크 후보: " + PreferredMicrophoneDevice
+                ? "글래스 마이크 후보: " + PreferredMicrophoneDevice + "  ·  F5 재확인"
                 : "글래스 마이크 후보 미감지 (Windows 기본 입력 사용)";
-            GUI.Label(new Rect(Screen.width - 310f, 112f, 280f, 30f), micLabel);
+            GUI.Label(new Rect(card.x + 16f, card.y + 126f, card.width - 32f, 30f), micLabel,
+                GTM300DesktopUi.MakeMetaStyle(13));
 
             if (showTestControls)
             {
-                GUI.Label(new Rect(Screen.width - 310f, 146f, 280f, 26f), "테스트 모드 (F6 / F7)");
+                GUI.Label(new Rect(card.x + 16f, card.y + 158f, card.width - 32f, 22f),
+                    "테스트 모드  ·  F6 / F7", GTM300DesktopUi.MakeMetaStyle(13));
                 GUI.backgroundColor = new Color(0.38f, 0.28f, 0.70f);
-                if (GUI.Button(new Rect(Screen.width - 310f, 172f, 136f, 38f), "예시 자막")) ShowNextTestPhrase();
+                if (GUI.Button(new Rect(card.x + 16f, card.y + 182f, 128f, 38f), "예시 자막")) ShowNextTestPhrase();
                 GUI.backgroundColor = new Color(0.25f, 0.35f, 0.42f);
-                if (GUI.Button(new Rect(Screen.width - 166f, 172f, 136f, 38f), "자막 초기화")) ResetCaption();
+                if (GUI.Button(new Rect(card.x + 156f, card.y + 182f, 128f, 38f), "자막 초기화")) ResetCaption();
             }
             GUI.backgroundColor = previous;
             GUI.skin = previousSkin;
@@ -415,11 +527,7 @@ namespace Panacea.GTM300
         {
             if (desktopSkin != null) return;
 
-            desktopSkin = Instantiate(GUI.skin);
-            var font = GTM300TextUtil.GetFont();
-            if (font != null) desktopSkin.font = font;
-            desktopSkin.button.fontSize = 16;
-            desktopSkin.label.fontSize = 14;
+            desktopSkin = GTM300DesktopUi.CreateSkin(14, 16, 14);
         }
 
         private void OnDestroy()

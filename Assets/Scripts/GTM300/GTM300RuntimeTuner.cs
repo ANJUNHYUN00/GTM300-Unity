@@ -305,6 +305,16 @@ namespace Panacea.GTM300
         public bool IsKeywordCaptionMode => captionMode == CaptionMode.Keywords;
         public string CaptionDisplayText => IsKeywordCaptionMode ? keywords : fullSentence;
 
+        /// <summary>STT 키워드 추출 결과를 보관하고, 키워드 표시 중이면 즉시 자막을 갱신합니다.</summary>
+        public void SetExtractedKeywords(string extractedKeywords, string fallbackSourceText)
+        {
+            string next = string.IsNullOrWhiteSpace(extractedKeywords) ? fallbackSourceText : extractedKeywords;
+            if (string.IsNullOrWhiteSpace(next)) return;
+
+            keywords = next.Trim();
+            if (IsKeywordCaptionMode) ApplyCaptionContent();
+        }
+
         private void ApplyComponentMode()
         {
             bool showAvatar  = componentMode != ComponentMode.CaptionOnly;
@@ -456,14 +466,8 @@ namespace Panacea.GTM300
         {
             if (skin != null) return;
 
-            skin = Instantiate(GUI.skin);
-            var font = GTM300TextUtil.GetFont();
-            if (font != null) skin.font = font;
-
-            skin.label.fontSize = skin.box.fontSize = 24;
-            skin.button.fontSize = 23;
+            skin = GTM300DesktopUi.CreateSkin(24, 23, 24);
             skin.window.fontSize = 30;
-            skin.window.fontStyle = FontStyle.Bold;
             skin.label.normal.textColor = new Color(0.90f, 0.90f, 0.90f);
             skin.window.padding = new RectOffset(28, 28, 54, 28);
         }
