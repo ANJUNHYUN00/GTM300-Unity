@@ -74,13 +74,37 @@ namespace Panacea.GTM300
             Application.targetFrameRate = 60;
             string folder = Path.Combine(Application.dataPath, "..", "PTChecks");
             Directory.CreateDirectory(folder);
-            yield return new WaitForSecondsRealtime(1f);
+            var args = Environment.GetCommandLineArgs();
+            bool preview = Array.IndexOf(args, "-gtmPtPreview") >= 0;
+            bool early = Array.IndexOf(args, "-gtmPtWelcomeEarly") >= 0;
+            if (preview || early) yield return null;
+            else yield return new WaitForSecondsRealtime(GTM300Welcome.Duration+.1f);
             var tuner = FindObjectOfType<GTM300RuntimeTuner>();
             if (tuner != null) tuner.ResetToDefault();
             var speech = FindObjectOfType<GTM300KoreanSpeechCaption>();
             var signs = FindObjectOfType<GTM300SignVideoPlayer>();
             if (speech == null || signs == null) { Debug.LogError("[PT-TEST] scene missing"); Application.Quit(2); yield break; }
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtPreview") >= 0)
+            if (early)
+            {
+                var initialHud = speech.GetComponent<GTM300GlassHud>();
+                bool earlyOk = initialHud.ShowingWelcome;
+                speech.ReportOfflineListening("test");
+                earlyOk &= initialHud.ShowingWelcome;
+                speech.ReportOfflinePartial("플랭크 10초");
+                earlyOk &= !initialHud.ShowingWelcome && speech.captionText.text == "플랭크 10초" && !signs.Busy;
+                speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
+                earlyOk &= signs.Busy && !initialHud.ShowingWelcome;
+                yield return new WaitForSecondsRealtime(.5f);
+                earlyOk &= signs.CurrentId == "57" && !initialHud.ShowingWelcome &&
+                      signs.GetComponent<CanvasGroup>().alpha == 1 &&
+                      speech.captionText.transform.parent.GetComponent<CanvasGroup>().alpha == 1;
+                speech.ResetCaption();
+                earlyOk &= !signs.Busy && !initialHud.ShowingWelcome;
+                Debug.Log($"[PT-WELCOME] early={earlyOk}");
+                Application.Quit(earlyOk ? 0 : 14);
+                yield break;
+            }
+            if (preview)
             {
                 yield return RecordPreview(speech, signs, folder);
                 yield break;
@@ -189,6 +213,9 @@ namespace Panacea.GTM300
             int count = 0;
             bool first = false, second = false;
             double start = Time.realtimeSinceStartupAsDouble, previous = start, done = double.PositiveInfinity;
+            var hud = speech.GetComponent<GTM300GlassHud>();
+            bool appeared = hud.ShowingWelcome;
+            double shown = -1;
             using (var output = new StreamWriter(Path.Combine(path, "frames.ffconcat")))
             {
                 output.WriteLine("ffconcat version 1.0");
@@ -197,6 +224,7 @@ namespace Panacea.GTM300
                     yield return end;
                     double now = Time.realtimeSinceStartupAsDouble;
                     RenderFrame(frame);
+                    if (shown < 0 && !hud.ShowingWelcome) shown = now-start;
                     string name = $"{count:D4}.jpg";
                     File.WriteAllBytes(Path.Combine(path, name), frame.EncodeToJPG(97));
                     if (count > 0) output.WriteLine(FormattableString.Invariant($"duration {now-previous:F6}"));
@@ -204,7 +232,7 @@ namespace Panacea.GTM300
                     output.WriteLine("option framerate 1000");
                     previous = now;
                     count++;
-                    if (!first && now-start >= .5) { first = true; speech.ShowExample(3); }
+                    if (!first && shown >= 0 && now-start >= shown+.5) { first = true; speech.ShowExample(3); }
                     if (!second && signs.CurrentId == "69" && signs.Progress > .58)
                     { second = true; speech.ShowExample(4); }
                     if (second && !signs.Busy) done = Math.Min(done, now);
@@ -212,7 +240,9 @@ namespace Panacea.GTM300
                 }
             }
             Destroy(frame);
-            bool ok = sync.Finish(5, true) && signs.Completed == 5 && !signs.Busy && signs.Failed == 0;
+            bool welcomeOk = appeared && shown > .75 && shown < GTM300Welcome.Duration+.25 && !hud.ShowingWelcome;
+            Debug.Log($"[PT-WELCOME] success={welcomeOk} seconds={shown:F3}");
+            bool ok = sync.Finish(5, true) && signs.Completed == 5 && !signs.Busy && signs.Failed == 0 && welcomeOk;
             Debug.Log($"[PT-PREVIEW] success={ok} frames={count} seconds={previous-start:F2}");
             Application.Quit(ok ? 0 : 11);
         }
@@ -228,25 +258,29 @@ namespace Panacea.GTM300
             var rest = surface.texture;
             speech.ShowExample(4);
             float limit = Time.realtimeSinceStartup + 15;
-            bool paused = false;
+            bool paused = false, pausedAgain = false;
+            bool reopen = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtReopen") >= 0;
             while (signs.Busy && Time.realtimeSinceStartup < limit)
             {
-                if (!paused && signs.CurrentId == "46" && signs.Progress > .3)
+                if ((!paused || (reopen && !pausedAgain && signs.Resumes == 1)) &&
+                    signs.CurrentId == "46" && signs.Progress > .3)
                 {
                     var video = signs.GetComponents<VideoPlayer>().FirstOrDefault(v => v.texture == surface.texture);
                     if (video != null)
                     {
                         video.Pause();
+                        pausedAgain = paused;
                         paused = true;
                     }
                 }
                 yield return null;
             }
             signs.OnSign -= Record;
-            bool ok = sync.Finish(2) && paused && !signs.Busy && signs.Failed == 0 &&
+            bool ok = sync.Finish(2) && paused && pausedAgain == reopen && signs.Reopens == (reopen ? 1 : 0) &&
+                      !signs.Busy && signs.Failed == 0 &&
                       signs.Completed == 2 && signs.Resumes == 1 && string.Join(",",events) == "57,46" &&
                       surface.texture == rest && rest != null && signs.MotionWeight == 0;
-            Debug.Log($"[PT-RECOVERY] success={ok} paused={paused} resumes={signs.Resumes} completed={signs.Completed}");
+            Debug.Log($"[PT-RECOVERY] success={ok} paused={paused} resumes={signs.Resumes} reopens={signs.Reopens} completed={signs.Completed}");
             Application.Quit(ok ? 0 : 9);
         }
 

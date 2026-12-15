@@ -21,6 +21,8 @@ namespace Panacea.GTM300
         private RectTransform row, signal;
         private Shader glass;
         private GTM300SignVideoPlayer player;
+        private GTM300Welcome welcome;
+        internal bool ShowingWelcome => welcome != null;
         private GTM300KeywordResult result, rowSource, previousSource;
         private GTM300SignCue previousCue;
         private string sentence = "", prior = "";
@@ -111,18 +113,22 @@ namespace Panacea.GTM300
                 Pane(glow, 0, 2);
                 glow.SetAsFirstSibling();
             }
+            var intro = Resources.Load<Shader>("GTM300Welcome");
+            if (intro != null && intro.isSupported) welcome = new GTM300Welcome(panel, avatar, intro);
             Sync(true);
         }
 
         public void Keywords(GTM300KeywordResult words)
         {
+            if (words != null) DismissWelcome();
             result = words;
             if (player != null) player.Submit(words);
             Sync(true);
         }
 
-        public void Display(string text, string previous, bool waiting, bool failed)
+        public void Display(string text, string previous, bool waiting, bool failed, bool idle = false)
         {
+            if (!idle) DismissWelcome();
             sentence = GTM300TextUtil.Caption(text);
             prior = GTM300TextUtil.Caption(previous);
             listening = waiting;
@@ -264,6 +270,8 @@ namespace Panacea.GTM300
         private void LateUpdate()
         {
             if (body == null) return;
+            if (welcome != null && (player?.SpeechInput?.SpeechUnderway == true || welcome.Tick()))
+                DismissWelcome();
             Sync(false);
             if (signal.gameObject.activeInHierarchy)
                 for (int i = 0; i < bars.Length; i++)
@@ -272,6 +280,14 @@ namespace Panacea.GTM300
                     bars[i].sizeDelta = new Vector2(8,h);
                 }
         }
+
+        internal void DismissWelcome()
+        {
+            welcome?.Dispose();
+            welcome = null;
+        }
+
+        private void OnDisable() => DismissWelcome();
 
         private void OnDestroy()
         {

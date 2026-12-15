@@ -22,6 +22,7 @@ namespace Panacea.GTM300
         public int Completed { get; private set; }
         public int Failed { get; private set; }
         internal int Resumes { get; private set; }
+        internal int Reopens { get; private set; }
         internal int Primed { get; private set; }
         internal int SpeechPaced { get; private set; }
         internal GTM300OfflineWhisperStt SpeechInput { get; set; }
@@ -45,7 +46,7 @@ namespace Panacea.GTM300
             public GTM300SignCue cue;
             public float deadline;
             public bool failed, ended;
-            public bool warming, parked, retried;
+            public bool warming, parked, retried, reopening, reopened;
             public long lastFrame;
             public float progressAt;
         }
@@ -55,6 +56,7 @@ namespace Panacea.GTM300
         private RawImage surface;
         private Material material;
         private Texture2D idle;
+        private RenderTexture heldFrame;
         private bool visible;
         private float lastSubmission = float.NegativeInfinity;
 
@@ -163,6 +165,7 @@ namespace Panacea.GTM300
             next.utterance = sentence;
             next.cue = sentence.items[sentence.prepared++];
             next.failed = next.ended = next.warming = next.parked = next.retried = false;
+            next.reopening = next.reopened = false;
             next.lastFrame = -1;
             next.deadline = Time.realtimeSinceStartup + 6;
             next.video.url = Path.Combine(Application.streamingAssetsPath, next.cue.Item.path);
@@ -221,12 +224,25 @@ namespace Panacea.GTM300
         private void PresentFrame(float now)
         {
             var v = active.video;
+            if (active.reopening)
+            {
+                if (!v.isPrepared) return;
+                active.reopening = false;
+                if (v.canSetTime && active.lastFrame >= 0) v.frame = active.lastFrame;
+                v.Play();
+                return;
+            }
             long frame = v.frame;
             if (v.texture == null || frame < 0 || frame < active.lastFrame) return;
             if (frame > active.lastFrame)
             {
                 active.lastFrame = frame;
                 active.progressAt = now;
+                if (heldFrame != null)
+                {
+                    surface.texture = v.texture;
+                    ReleaseHeldFrame();
+                }
             }
             // Blend only the short neutral edges. A single decoded pose drives
             // the avatar and all three highlights, including after a restart.
@@ -256,7 +272,26 @@ namespace Panacea.GTM300
             if (still < (visible ? .50f : 1.25f)) return;
             if (active.retried)
             {
-                if (still >= 1.5f) active.failed = true;
+                if (active.reopened)
+                {
+                    if (still >= 1.5f) active.failed = true;
+                    return;
+                }
+                // Play() alone can leave a decoder frozen. Reopen the same
+                // slot once, keeping the last pose and highlight until the
+                // decoder advances. Never enqueue the word or fire OnSign twice.
+                if (visible && surface.texture != null)
+                {
+                    heldFrame = RenderTexture.GetTemporary(surface.texture.width, surface.texture.height, 0);
+                    Graphics.Blit(surface.texture, heldFrame);
+                    surface.texture = heldFrame;
+                }
+                Reopens++;
+                Debug.LogWarning($"[GTM300-SIGN] reopen {active.cue.WordId} frame={active.lastFrame}");
+                active.reopening = active.reopened = true;
+                active.progressAt = now;
+                v.Stop();
+                v.Prepare();
                 return;
             }
             active.retried = true;
@@ -314,12 +349,20 @@ namespace Panacea.GTM300
             PrepareNext();
         }
 
+        private void ReleaseHeldFrame()
+        {
+            if (heldFrame == null) return;
+            RenderTexture.ReleaseTemporary(heldFrame);
+            heldFrame = null;
+        }
+
         private void ResetSurface()
         {
             visible = false;
             MotionWeight = 0;
             if (material != null) material.SetFloat("_Motion", 1);
             if (surface != null) { surface.texture = idle; surface.enabled = idle != null; }
+            ReleaseHeldFrame();
             OnSign?.Invoke(null);
         }
 

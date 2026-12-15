@@ -33,6 +33,7 @@ namespace Panacea.GTM300
             var ends = new List<float>();
             int[] order = GTM300PtLexicon.DemoOrder;
             var args = Environment.GetCommandLineArgs();
+            Debug.Log($"[PT-LAG] study={engine.StudyVocabulary}");
             int sourceIndex = Array.IndexOf(args, "-gtmPtSamples");
             if (sourceIndex >= 0)
             {
@@ -195,7 +196,8 @@ namespace Panacea.GTM300
             Debug.Log($"[PT-DEVICE] meter={meterOk} peakRms={peakInput:F3}");
             if (latency.Count == order.Length && extra == 0)
                 Debug.Log($"[PT-LAG] characterErrors={errors}/{characters}");
-            bool ok = meterOk && latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= 9;
+            int required = engine.StudyVocabulary ? order.Length : 9;
+            bool ok = meterOk && latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= required;
             Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} burst={burst} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
                       $"mean={latency.DefaultIfEmpty().Average():F3} max={latency.DefaultIfEmpty().Max():F3}");
             Application.Quit(ok && played ? 0 : 5);

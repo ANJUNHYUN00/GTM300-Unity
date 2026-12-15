@@ -10,7 +10,7 @@ namespace Panacea.GTM300
     // One model per caption session. All blocking pipe I/O runs off the Unity thread.
     internal sealed class GTM300WhisperSession : IDisposable
     {
-        private const int Ready = 0x47544D01;
+        private const int Ready = 0x47544D02;
         private readonly string executable;
         private readonly object gate = new object();
         private Process child;
@@ -65,15 +65,18 @@ namespace Panacea.GTM300
             catch (System.ComponentModel.Win32Exception) { }
         }
 
-        internal string Decode(float[] mono, int threads, int context, int beam, CancellationToken token)
+        internal string Decode(float[] mono, int threads, int context, int beam, string vocabulary, CancellationToken token)
         {
             lock (gate)
             {
                 if (!Connect()) return null;
                 token.ThrowIfCancellationRequested();
-                var packet = new byte[16+mono.Length*4];
-                Buffer.BlockCopy(new[] { mono.Length, threads, context, beam }, 0, packet, 0, 16);
-                Buffer.BlockCopy(mono, 0, packet, 16, packet.Length-16);
+                int bytes = Encoding.UTF8.GetByteCount(vocabulary);
+                if (bytes >= 1024) throw new ArgumentOutOfRangeException(nameof(vocabulary));
+                var packet = new byte[20+bytes+mono.Length*4];
+                Buffer.BlockCopy(new[] { mono.Length, threads, context, beam, bytes }, 0, packet, 0, 20);
+                Encoding.UTF8.GetBytes(vocabulary, 0, vocabulary.Length, packet, 20);
+                Buffer.BlockCopy(mono, 0, packet, 20+bytes, mono.Length*4);
                 try
                 {
                     using (var timeout = Watchdog(child))

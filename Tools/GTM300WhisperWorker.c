@@ -1,5 +1,6 @@
 // Local, single-client whisper.cpp worker. No sockets, microphone or audio files.
-// Binary stdin: int32 frame count, threads, audio context, beam width, then mono float32 PCM.
+// Binary stdin: int32 frame count, threads, audio context, beam width, UTF-8 hint byte count,
+// then the hint bytes and mono float32 PCM. A request carries its own vocabulary.
 // Binary stdout: version handshake, then int32 byte count and UTF-8 per request.
 // The only command allowed during inference is a zero frame count (cancel).
 #define WIN32_LEAN_AND_MEAN
@@ -72,22 +73,24 @@ int main(void) {
     init.flash_attn = true;
     struct whisper_context *ctx = call_whisper_init_from_file_with_params("../ggml-base.bin", init);
     if (!ctx) return 5;
-    const int32_t ready = 0x47544D01;
+    const int32_t ready = 0x47544D02;
     if (!write_all(&ready, 4)) return 6;
     int32_t n;
     while (read_all(&n, 4)) {
         if (n == 0) continue;
-        int32_t threads, audio_ctx, beam;
+        int32_t threads, audio_ctx, beam, bytes_hint;
+        char hint[1024];
         if (n < 0 || n > (int)(sizeof pcm / sizeof pcm[0]) ||
             !read_all(&threads, 4) || !read_all(&audio_ctx, 4) || !read_all(&beam, 4) ||
             threads < 1 || threads > 16 || audio_ctx < 128 || audio_ctx > 1500 ||
-            beam < 1 || beam > 5 || !read_all(pcm, n * sizeof(float))) break;
+            beam < 1 || beam > 5 || !read_all(&bytes_hint, 4) ||
+            bytes_hint < 0 || bytes_hint >= (int)sizeof hint ||
+            !read_all(hint, bytes_hint) || !read_all(pcm, n * sizeof(float))) break;
+        hint[bytes_hint] = 0;
         struct whisper_full_params p = call_whisper_full_default_params(
             beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
         p.language = "ko";
-        // Vocabulary hints, never a fixed transcript. Include the equipment term
-        // without replacing the distinct body part in the decoded text.
-        p.initial_prompt = "헬스 PT. 바벨, 플랭크, 무게, 핀, 자세, 발뒤꿈치, 무릎, 팔꿈치, 날개뼈, 어깨, 으쓱, 호흡, 무리.";
+        p.initial_prompt = hint;
         p.no_context = true;
         p.n_threads = threads;
         p.audio_ctx = audio_ctx;

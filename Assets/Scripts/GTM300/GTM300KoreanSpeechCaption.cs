@@ -362,7 +362,7 @@ namespace Panacea.GTM300
 
         public void RestoreFinal()
         {
-            if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Listening);
+            if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Waiting);
             else SetCaption(LastRecognizedText, CaptionVisualState.Final);
         }
 
@@ -431,7 +431,7 @@ namespace Panacea.GTM300
             if (hud != null)
                 hud.Display(text, state == CaptionVisualState.Final ? previousFinal : "",
                     state == CaptionVisualState.Waiting || state == CaptionVisualState.Listening,
-                    state == CaptionVisualState.Error);
+                    state == CaptionVisualState.Error, state == CaptionVisualState.Waiting);
             else if (captionText != null) captionText.text = GTM300TextUtil.Caption(text);
         }
 
@@ -455,6 +455,7 @@ namespace Panacea.GTM300
 
         public void ResetCaption()
         {
+            hud?.DismissWelcome();
             offlineWhisper?.DiscardPending();
             LastRecognizedText = previousFinal = "";
             hud?.Keywords(null);

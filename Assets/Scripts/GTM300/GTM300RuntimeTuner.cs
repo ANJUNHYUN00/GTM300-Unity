@@ -267,7 +267,7 @@ namespace Panacea.GTM300
             captionScale = Mathf.Max(0.1f, defaultCaptionScale + (captionSizeLevel - 2) * scaleStep);
         }
 
-        private static Camera FindGlassesLayoutCamera()
+        internal static Camera FindGlassesLayoutCamera()
         {
             var leftEye = GameObject.Find("EyeLeft");
             if (leftEye != null)
@@ -637,6 +637,23 @@ namespace Panacea.GTM300
                     InputMeter(speech.offlineWhisper);
                 GUILayout.Label(speech.StatusMessage, new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
                 if (showDevices) changed |= DevicePanel(speech);
+                if (speech.useOfflineWhisper && speech.offlineWhisper != null)
+                {
+                    var engine = speech.offlineWhisper;
+                    GUILayout.Space(10);
+                    GUILayout.Label("음성 인식 어휘", SectionStyle());
+                    var wasEnabled = GUI.enabled;
+                    GUI.enabled = wasEnabled && engine.CanChangeVocabulary;
+                    GUILayout.BeginHorizontal();
+                    if (ChoiceButton(!engine.StudyVocabulary, "일반 PT", 54)) engine.StudyVocabulary = false;
+                    if (ChoiceButton(engine.StudyVocabulary, "지정 10문장", 54)) engine.StudyVocabulary = true;
+                    GUILayout.EndHorizontal();
+                    GUI.enabled = wasEnabled;
+                    GUILayout.Label(!engine.CanChangeVocabulary ? "음성 처리가 끝나면 바꿀 수 있어요." :
+                        engine.StudyVocabulary ? "바벨 용어를 우선합니다. 발 동작을 설명할 때는 일반 PT를 선택하세요." :
+                        "시연할 때는 지정 10문장을 선택하세요.",
+                        new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+                }
                 GUILayout.Space(14);
             }
 

@@ -2,7 +2,7 @@
 param(
     [string]$Build = 'Build/GTM300_PT',
     [switch]$Fast, [switch]$Rapid, [switch]$Burst,
-    [switch]$Quiet, [switch]$Hum, [string]$Samples
+    [switch]$Quiet, [switch]$Hum, [string]$Samples, [switch]$Study
 )
 $ErrorActionPreference = 'Stop'
 if ($Quiet -and $Hum) { throw 'Choose one input condition.' }
@@ -44,6 +44,7 @@ $log = Join-Path $checks ('latency-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff') +
 $options = '-gtmPtSmoke -gtmPtLatency -screen-fullscreen 0 -screen-width 1440 -screen-height 810'
 if ($Fast) { $options += ' -gtmPtFast' }
 if ($Rapid) { $options += ' -gtmPtRapid' }
+if ($Study) { $options += ' -gtmPtStudy' }
 if ($Quiet) { $options += ' -gtmPtQuiet' }
 if ($Hum) { $options += ' -gtmPtHum' }
 if ($Samples) { $options += ' -gtmPtSamples "' + $dir.FullName + '"' }
@@ -53,6 +54,7 @@ $result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT
 $result
 if ($Samples -and !($result -match 'PT-LAG\] externalSamples=True')) { throw 'Player did not confirm the external samples.' }
 if ($Rapid -and !($result -match 'PT-LAG\] gapMs=480 ')) { throw 'Player did not confirm rapid mode.' }
+if ($Study -and (!($result -match 'PT-LAG\] study=True') -or !($result -match 'match=10/10 '))) { throw "Check the study vocabulary in $log" }
 if ($Quiet -and !($result -match 'PT-LAG\] quiet=True')) { throw 'Player did not confirm quiet mode.' }
 if ($Hum -and !($result -match 'hum=True')) { throw 'Player did not confirm background noise.' }
 if ($process.ExitCode -ne 0 -or !($result -match 'PT-LAG\] .*success=True') -or !($result -match 'PT-SIGNS\] success=True') -or

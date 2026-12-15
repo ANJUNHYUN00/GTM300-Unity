@@ -41,6 +41,12 @@ namespace Panacea.GTM300
         internal bool SpeechUnderway => IsRecording && automaticListening && first >= 0 && voiceFrames >= rate*.08f;
         internal bool HasPendingAudio => worker != null || finals.Count > 0;
         public bool IsContinuousMode => automaticListening;
+        // Scope the ambiguous equipment word to the scripted exercise. Never
+        // replace a decoded foot instruction or infer a sign from the demo order.
+        private const string GeneralTerms = "헬스 PT. 바벨, 플랭크, 무게, 핀, 자세, 발뒤꿈치, 무릎, 팔꿈치, 날개뼈, 어깨, 으쓱, 호흡, 무리.";
+        private const string StudyTerms = "PT 운동. 바벨, 바를, 플랭크, 세트, 무게, 의자, 핀, 핀을 꽂다, 무리하지, 호흡, 일직선.";
+        internal bool StudyVocabulary { get; set; }
+        internal bool CanChangeVocabulary => !HasPendingAudio && (!IsRecording || (automaticListening && first < 0));
         public bool IsReady => File.Exists(CliPath) && File.Exists(ModelPath) &&
                                new FileInfo(ModelPath).Length > 140000000;
         public string StatusMessage { get; private set; }
@@ -68,6 +74,7 @@ namespace Panacea.GTM300
 
         private void Awake()
         {
+            StudyVocabulary = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtStudy") >= 0;
             if (speechCaption == null) speechCaption = GetComponent<GTM300KoreanSpeechCaption>();
             RefreshStatus();
         }
@@ -330,7 +337,8 @@ namespace Panacea.GTM300
             var cancel = stop.Token;
             int threads = Mathf.Clamp(cpuThreads, 1, Math.Max(1, Environment.ProcessorCount-1));
             var decoder = session;
-            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, draft, cancel), cancel);
+            string terms = StudyVocabulary ? StudyTerms : GeneralTerms;
+            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, draft, terms, cancel), cancel);
         }
 
         private void FinishWorker()
@@ -453,7 +461,7 @@ namespace Panacea.GTM300
 
         // Unity calls stay on the main thread. Both decoders receive the same mono audio.
         private static string Decode(GTM300WhisperSession decoder, string cli, string model, int threads, float[] pcm, int hz,
-                                     int count, bool draft, CancellationToken cancel)
+                                     int count, bool draft, string terms, CancellationToken cancel)
         {
             const int target = 16000;
             int frames = pcm.Length/count;
@@ -485,7 +493,7 @@ namespace Panacea.GTM300
                 float gain = Math.Min(24f, .6f/peak);
                 for (int i = 0; i < mono.Length; i++) mono[i] *= gain;
             }
-            string decoded = decoder?.Decode(mono, threads, context, beam, cancel);
+            string decoded = decoder?.Decode(mono, threads, context, beam, terms, cancel);
             cancel.ThrowIfCancellationRequested();
             if (decoded != null) return decoded;
             // A missing helper or a mismatched DLL can still use the standalone CLI.
@@ -513,7 +521,7 @@ namespace Panacea.GTM300
             var start = new ProcessStartInfo
             {
                 FileName = cli,
-                Arguments = $"-m \"{model}\" -f - -of memory -l ko -t {threads} -nt -np -bs {beam} -bo {beam} -nf -ac {context}",
+                Arguments = $"-m \"{model}\" -f - -of memory -l ko -t {threads} -nt -np -bs {beam} -bo {beam} -nf -ac {context} --prompt \"{terms}\"",
                 WorkingDirectory = Path.GetDirectoryName(cli),
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
