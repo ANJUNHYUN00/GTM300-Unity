@@ -32,6 +32,8 @@ namespace Panacea.GTM300
         public GTM300KoreanSpeechCaption speechCaption;
 
         public bool IsRecording => clip != null;
+        public string ActiveMicrophone => IsRecording ? device ?? "Windows 기본 입력" : "";
+        public float InputLevel { get; private set; }
         public bool IsTranscribing => worker != null && !preview;
         internal bool HasPendingAudio => worker != null || finals.Count > 0;
         public bool IsContinuousMode => automaticListening;
@@ -90,6 +92,10 @@ namespace Panacea.GTM300
             {
                 speechCaption?.FindPreferredMicrophone();
                 device = string.IsNullOrWhiteSpace(microphoneDevice) ? speechCaption?.PreferredMicrophoneDevice : microphoneDevice;
+                var available = speechCaption != null ? speechCaption.InputDevices : Microphone.devices;
+                if (available.Length == 0) throw new InvalidOperationException("마이크를 연결한 뒤 H 키로 입력을 선택해 주세요.");
+                if (!string.IsNullOrEmpty(device) && Array.IndexOf(available, device) < 0)
+                    throw new InvalidOperationException("선택한 마이크가 없습니다. H 키로 입력을 다시 선택해 주세요.");
                 if (string.IsNullOrEmpty(device))
                 {
                     if (speechCaption != null && speechCaption.requireGlassesMicrophone)
@@ -127,12 +133,13 @@ namespace Panacea.GTM300
         {
             FinishWorker();
             if (!IsRecording || GTM300PtSmoke.Requested) return;
-            int position = Microphone.GetPosition(device);
+            int position;
+            try { position = Microphone.GetPosition(device); }
+            catch (ArgumentException) { InputLost(); return; }
+            catch (UnityException) { InputLost(); return; }
             if (position < 0 || Time.realtimeSinceStartup - lastUpdate > 3)
             {
-                ReleaseMic();
-                CancelPreview();
-                speechCaption?.ReportOfflineError("마이크 연결을 확인해 주세요.");
+                InputLost();
                 return;
             }
             ProcessFrames((position - cursor + clip.samples) % clip.samples);
@@ -157,17 +164,20 @@ namespace Panacea.GTM300
                     }
                     if (!preview || tentativeEnd != last || stop.IsCancellationRequested) return;
                 }
-                if (!clip.GetData(block, cursor)) { ReleaseMic(); CancelPreview(); speechCaption?.ReportOfflineError("마이크 입력 오류"); return; }
+                if (!clip.GetData(block, cursor)) { InputLost(); return; }
                 cursor = (cursor + step) % clip.samples;
                 available -= step;
                 total += step;
+                double sum = 0;
+                foreach (float value in block) sum += value*value;
+                // Each block is 20 ms. Fast attack and a short decay leave quiet
+                // syllables visible on the operator's microphone meter.
+                InputLevel = Mathf.Max((float)Math.Sqrt(sum / block.Length), InputLevel * .86f);
                 if (!automaticListening)
                 {
                     if (total >= rate*maxRecordingSeconds) { EndCapture(); return; }
                     continue;
                 }
-                double sum = 0;
-                foreach (float value in block) sum += value*value;
                 if (sum >= voiceThreshold*voiceThreshold*block.Length)
                 {
                     // Speech can resume while a possible ending is still decoding. Remember
@@ -234,10 +244,23 @@ namespace Panacea.GTM300
             ReleaseMic();
         }
 
+        private void InputLost()
+        {
+            ReleaseMic();
+            DiscardPending();
+            speechCaption?.ReportOfflineError("마이크 연결이 끊겼습니다. H 키로 입력을 다시 선택해 주세요.");
+        }
+
         private void ReleaseMic()
         {
+            InputLevel = 0;
             if (clip == null) return;
-            if (!GTM300PtSmoke.Requested) Microphone.End(device);
+            if (!GTM300PtSmoke.Requested)
+            {
+                try { Microphone.End(device); }
+                catch (ArgumentException) { Debug.LogWarning("[GTM300-STT] 입력 장치가 제거됐습니다."); }
+                catch (UnityException e) { Debug.LogWarning("[GTM300-STT] " + e.Message); }
+            }
             Destroy(clip);
             clip = null;
         }

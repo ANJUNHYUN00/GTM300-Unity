@@ -32,7 +32,7 @@ namespace Panacea.GTM300
     {
         public string SourceText { get; private set; }
         public string[] Keywords { get; private set; }
-        public string DisplayText => string.Join(" · ", Keywords);
+        public string DisplayText => GTM300TextUtil.Caption(string.Join("  ", Keywords));
 
         public GTM300SignCue[] Motions { get; }
         public bool CancelSigns { get; }
@@ -124,7 +124,7 @@ namespace Panacea.GTM300
             GTM300KeywordResult matched = null;
             try { matched = pt?.Match(result.Text); }
             catch (RegexMatchTimeoutException) { Debug.LogWarning("[GTM300-SIGN] 매칭 시간 초과"); }
-            LastResult = matched ?? Extract(result.Text, Mathf.Min(3, maxKeywordCount),
+            LastResult = matched ?? Extract(GTM300TextUtil.Caption(result.Text), Mathf.Min(3, maxKeywordCount),
                                  ParseKeywordList(CombineDictionaryText(true)),
                                  ParseKeywordList(CombineDictionaryText(false)));
             OnKeywordsExtracted?.Invoke(LastResult);

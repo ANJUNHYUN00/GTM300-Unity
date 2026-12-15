@@ -54,6 +54,7 @@ namespace Panacea.GTM300
         public string LastRecognizedText { get; private set; } = "";
         public string StatusMessage { get; private set; } = "준비 중";
         public string PreferredMicrophoneDevice { get; private set; } = "";
+        public string[] InputDevices { get; private set; } = Array.Empty<string>();
         public bool IsRecognizerReady => initialized || IsOfflineWhisperReady;
         public bool IsGlassesMicrophoneDetected => !string.IsNullOrEmpty(PreferredMicrophoneDevice);
 
@@ -340,7 +341,7 @@ namespace Panacea.GTM300
         {
             StatusMessage = message;
             IsListening = true;
-            if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Listening);
+            RestoreFinal();
         }
 
         public void ReportOfflineTranscribing(string message)
@@ -352,7 +353,7 @@ namespace Panacea.GTM300
 
         public void ReportOfflinePartial(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            if (string.IsNullOrWhiteSpace(GTM300TextUtil.Caption(text))) return;
             StatusMessage = "말하는 중…";
             hud?.Display(text.Trim(), LastRecognizedText, true, false);
         }
@@ -378,7 +379,7 @@ namespace Panacea.GTM300
 
         private void PublishRecognizedText(string text, string engine, string detail, bool appendToRecentLines = false)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            if (string.IsNullOrWhiteSpace(GTM300TextUtil.Caption(text))) return;
 
             previousFinal = appendToRecentLines ? LastRecognizedText : "";
             LastRecognizedText = text.Trim();
@@ -396,22 +397,13 @@ namespace Panacea.GTM300
         /// </summary>
         public void FindPreferredMicrophone()
         {
-            PreferredMicrophoneDevice = "";
-            var devices = Microphone.devices;
-
-            foreach (string device in devices)
-            {
-                if (MatchesPreferredMicrophone(device))
-                {
-                    PreferredMicrophoneDevice = device;
-                    break;
-                }
-            }
+            var devices = InputDevices = Microphone.devices;
+            PreferredMicrophoneDevice = GTM300DeviceSelection.ChooseMicrophone(
+                devices, preferredMicrophoneName, preferredMicrophoneKeywords);
 
             if (IsGlassesMicrophoneDetected)
             {
-                Debug.Log($"[GTM300-STT] 글래스 마이크 후보 감지: \"{PreferredMicrophoneDevice}\". " +
-                          "Windows 기본 입력으로 설정하면 받아쓰기에 사용됩니다.");
+                Debug.Log("[GTM300-STT] 마이크 후보 감지 " + PreferredMicrophoneDevice);
             }
             else
             {
@@ -424,25 +416,9 @@ namespace Panacea.GTM300
         public void RefreshMicrophoneStatus()
         {
             FindPreferredMicrophone();
-            StatusMessage = IsGlassesMicrophoneDetected
-                ? "글래스 마이크 후보를 감지했습니다. Windows 기본 입력 설정을 확인해 주세요."
-                : "글래스 마이크 후보를 찾지 못했습니다. 연결 후 다시 확인해 주세요.";
-        }
-
-        private bool MatchesPreferredMicrophone(string device)
-        {
-            if (string.IsNullOrEmpty(device)) return false;
-            if (!string.IsNullOrEmpty(preferredMicrophoneName) &&
-                string.Equals(device, preferredMicrophoneName, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            foreach (string keyword in preferredMicrophoneKeywords)
-            {
-                if (!string.IsNullOrEmpty(keyword) &&
-                    device.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) >= 0)
-                    return true;
-            }
-            return false;
+            StatusMessage = InputDevices.Length == 0 ? "입력 장치가 없습니다."
+                : IsListening ? "입력 목록을 갱신했습니다. 마이크를 중지한 후 변경할 수 있습니다."
+                : "입력 장치 " + InputDevices.Length + "개를 찾았습니다.";
         }
 
         private enum CaptionVisualState { Waiting, Listening, Final, Error, Test }
@@ -454,7 +430,7 @@ namespace Panacea.GTM300
                 hud.Display(text, state == CaptionVisualState.Final ? previousFinal : "",
                     state == CaptionVisualState.Waiting || state == CaptionVisualState.Listening,
                     state == CaptionVisualState.Error);
-            else if (captionText != null) captionText.text = text;
+            else if (captionText != null) captionText.text = GTM300TextUtil.Caption(text);
         }
 
         private void ShowNextTestPhrase()
@@ -511,7 +487,7 @@ namespace Panacea.GTM300
             GUI.Label(new Rect(card.x + 16f, card.y + 96f, card.width - 32f, 32f), StatusMessage,
                 GTM300DesktopUi.MakeMetaStyle(14));
             string micLabel = IsGlassesMicrophoneDetected
-                ? "글래스 마이크 후보: " + PreferredMicrophoneDevice + "  ·  F5 재확인"
+                ? "글래스 마이크 후보  " + PreferredMicrophoneDevice + "    F5 재확인"
                 : "글래스 마이크 후보 미감지 (Windows 기본 입력 사용)";
             GUI.Label(new Rect(card.x + 16f, card.y + 126f, card.width - 32f, 30f), micLabel,
                 GTM300DesktopUi.MakeMetaStyle(13));
@@ -519,7 +495,7 @@ namespace Panacea.GTM300
             if (showTestControls)
             {
                 GUI.Label(new Rect(card.x + 16f, card.y + 158f, card.width - 32f, 22f),
-                    "테스트 모드  ·  F6 / F7", GTM300DesktopUi.MakeMetaStyle(13));
+                    "테스트 모드    F6 / F7", GTM300DesktopUi.MakeMetaStyle(13));
                 GUI.backgroundColor = new Color(0.38f, 0.28f, 0.70f);
                 if (GUI.Button(new Rect(card.x + 16f, card.y + 182f, 128f, 38f), "예시 자막")) ShowNextTestPhrase();
                 GUI.backgroundColor = new Color(0.25f, 0.35f, 0.42f);

@@ -106,6 +106,28 @@ namespace Panacea.GTM300.EditorTools
             CheckSpans("어디가아프세요?무리하지마세요", "어디가|아프세요|무리하지마세요");
             CheckSpans("어디가 아프세요? 물이 하지 마세요", "어디가|아프세요|물이 하지 마세요");
             CheckSpans("앉지 마세요", "");
+            const string dotted = " ㆍ 좋아요 · 5개•남았어요.⋅조금만・더!  ";
+            var clean = pt.Match(dotted);
+            if (clean == null || clean.SourceText != "좋아요 5개 남았어요. 조금만 더!" ||
+                clean.DisplayText != "좋아요  5개 남음  조금 더" || clean.Motions.Length != 3 ||
+                clean.SourceText.Substring(clean.Motions[1].Start, clean.Motions[1].Length) != "5개 남았어요" ||
+                GTM300TextUtil.Caption("무게 2.5kg‧추가!") != "무게 2.5kg 추가!" ||
+                GTM300TextUtil.Caption("ㆍ· • ⋅") != "")
+                throw new InvalidDataException("자막 구분 기호 검증 실패");
+
+            var displays = new[] { "Samsung OLED", "Dell", "S27F350" };
+            var automatic = Array.Empty<string>();
+            var mics = new[] { "USB Audio", "GTM300 Microphone", "Realtek" };
+            if (GTM300DeviceSelection.ChooseDisplay(displays, automatic) != 0 ||
+                GTM300DeviceSelection.ChooseDisplay(displays, new[] { "-gtmDisplay", "2" }) != 2 ||
+                GTM300DeviceSelection.ChooseDisplay(displays, new[] { "-gtmDisplay", "9" }) != 0 ||
+                GTM300DeviceSelection.ChooseDisplay(new[] { "PC", "GTM-300" }, automatic) != 1 ||
+                GTM300DeviceSelection.ChooseDisplay(new[] { "PC", "PANACEA", "GTM300" }, automatic) != 0 ||
+                GTM300DeviceSelection.ChooseMicrophone(mics, "", new[]{"USB"}) != mics[1] ||
+                GTM300DeviceSelection.ChooseMicrophone(mics, "Realtek", new[]{"USB"}) != mics[2] ||
+                GTM300DeviceSelection.ChooseMicrophone(new[]{"USB A", "USB B"}, "", new[]{"USB"}) != "")
+                throw new InvalidDataException("장치 선택 검증 실패");
+            Debug.Log("[PT-DEVICE] routing=8/8 punctuation=OK");
             Debug.Log($"[PT] assets={ready}, multi={pairs}, errors={errors}");
             if (errors != 0) throw new InvalidDataException("PT 검증 실패 " + errors);
         }

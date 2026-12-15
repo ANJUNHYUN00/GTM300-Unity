@@ -71,6 +71,7 @@ namespace Panacea.GTM300
             var waits = new List<float>();
             float lastFinal = 0, transition = -1, maxGap = 0;
             int matches = 0, extra = 0;
+            float peakInput = 0;
             float started = Time.realtimeSinceStartup;
             string[] Ids(string text) => vocabulary.Match(text)?.Motions.Select(x => x.WordId).ToArray()
                                          ?? Array.Empty<string>();
@@ -116,6 +117,7 @@ namespace Panacea.GTM300
                     continue;
                 }
                 engine.FeedReplay(Math.Min(stream.samples,(int)((Time.realtimeSinceStartup-started)*Hz)));
+                peakInput = Mathf.Max(peakInput, engine.InputLevel);
                 yield return null;
             }
             engine.FeedReplay(stream.samples);
@@ -136,7 +138,9 @@ namespace Panacea.GTM300
                       $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
                       $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +
                       $"drain={Time.realtimeSinceStartup-lastFinal:F3} sequence={string.Join(",",observed)}");
-            bool ok = latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= 9;
+            bool meterOk = peakInput >= engine.voiceThreshold && engine.InputLevel == 0;
+            Debug.Log($"[PT-DEVICE] meter={meterOk} peakRms={peakInput:F3}");
+            bool ok = meterOk && latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= 9;
             Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} burst={burst} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
                       $"mean={latency.DefaultIfEmpty().Average():F3} max={latency.DefaultIfEmpty().Max():F3}");
             Application.Quit(ok && played ? 0 : 5);

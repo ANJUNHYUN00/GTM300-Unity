@@ -86,38 +86,41 @@ namespace Panacea.GTM300
 
         // ---------------------------------------------------------------------
         private int glassesDisplay;
+        public int OutputDisplay => glassesDisplay;
+        public string[] DisplayNames { get; private set; }
 
         private void ActivateGlassesDisplay()
         {
+            DisplayNames = GTM300DeviceSelection.DisplayNames();
+            var args = Environment.GetCommandLineArgs();
+            int selected = GTM300DeviceSelection.ChooseDisplay(DisplayNames, args);
             if (GTM300PtSmoke.Requested)
             {
-                glassesDisplay = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtEye") >= 0 ? 1 : 0;
+                Debug.Log($"[PT-DEVICE] displays={DisplayNames.Length} suggested={selected} externalActivated=False");
+                glassesDisplay = Array.IndexOf(args, "-gtmPtEye") >= 0 ? 1 : 0;
                 return;
             }
-            int count = Display.displays.Length;
-            glassesDisplay = count > 1 || Application.isEditor ? 1 : 0;
-            string[] args = Environment.GetCommandLineArgs();
-            int index = Array.IndexOf(args, "-gtmDisplay");
-            if (index >= 0)
-            {
-                if (index+1 >= args.Length || !int.TryParse(args[index+1], out glassesDisplay) ||
-                    glassesDisplay < 0 || glassesDisplay >= count) glassesDisplay = 0;
-            }
-            else if (count > 2)
-            {
-                // When there are multiple secondary displays, only pick a unique GTM resolution.
-                glassesDisplay = 0;
-                for (int i = 1; i < count; i++)
-                {
-                    var screen = Display.displays[i];
-                    if (screen.systemHeight != 1080 || (screen.systemWidth != 1920 && screen.systemWidth != 3840)) continue;
-                    if (glassesDisplay > 0) { glassesDisplay = 0; break; }
-                    glassesDisplay = i;
-                }
-            }
+            bool ptScene = GetComponent<GTM300RuntimeTuner>() != null;
+            if ((!ptScene || Application.isEditor) && Array.IndexOf(args, "-gtmDisplay") < 0)
+                selected = Application.isEditor || DisplayNames.Length > 1 ? 1 : 0;
+            glassesDisplay = selected;
             if (!Application.isEditor && glassesDisplay > 0 && !Display.displays[glassesDisplay].active)
                 Display.displays[glassesDisplay].Activate();
             Debug.Log("[GTM300-IMU] Output " + glassesDisplay);
+        }
+
+        // Unity cannot deactivate an external display in place. Allow a single
+        // selection from the PC preview and keep it local to this session.
+        public bool ConnectDisplay(int index)
+        {
+            if (GTM300PtSmoke.Requested || Application.isEditor || glassesDisplay != 0 ||
+                index <= 0 || index >= Display.displays.Length || cameraRig == null) return false;
+            glassesDisplay = index;
+            SetupWearableEyeIfOptical();
+            if (!GTM300EyeLayout.HasEyes) { glassesDisplay = 0; return false; }
+            var display = Display.displays[index];
+            if (!display.active) display.Activate();
+            return true;
         }
 
         /// <summary>카메라 영상을 아예 쓰지 않도록 배경 렌더러를 끕니다.</summary>

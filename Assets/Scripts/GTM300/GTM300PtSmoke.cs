@@ -67,6 +67,11 @@ namespace Panacea.GTM300
             var speech = FindObjectOfType<GTM300KoreanSpeechCaption>();
             var signs = FindObjectOfType<GTM300SignVideoPlayer>();
             if (speech == null || signs == null) { Debug.LogError("[PT-TEST] scene missing"); Application.Quit(2); yield break; }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtFit") >= 0)
+            {
+                yield return CheckFit(tuner, speech, folder);
+                yield break;
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtLatency") >= 0)
             {
                 yield return GTM300PtLatency.Run(speech, signs, folder);
@@ -157,10 +162,11 @@ namespace Panacea.GTM300
                 ok &= signs.CurrentId == id && signs.MotionWeight > 0;
             }
 
-            speech.ShowExample(3);
+            speech.PublishOfflineResult("좋아요, · 5개ㆍ남았어요. 조금만•더!");
             yield return WaitForCue("55");
             yield return Capture(Path.Combine(folder, "synced.png"));
-            speech.ReportOfflinePartial("플랭크 10초");
+            ok &= text.text == GTM300PtLexicon.Phrases[2];
+            speech.ReportOfflinePartial("플랭크 · 10초");
             yield return Capture(Path.Combine(folder, "partial.png"));
             ok &= text.text == "플랭크 10초" && header.text.Contains("5개 남음");
             speech.RestoreFinal();
@@ -170,7 +176,7 @@ namespace Panacea.GTM300
             yield return WaitForCue("69");
             speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
             yield return Capture(Path.Combine(folder, "overlap.png"));
-            ok &= text.text == GTM300PtLexicon.Phrases[3] && header.text.Contains("조금 더");
+            ok &= text.text == GTM300PtLexicon.Phrases[3] && header.text == "이전 수어   조금 더";
             hud.SetMode(true);
             sync.KeywordsOnly = true;
             yield return Capture(Path.Combine(folder, "focused.png"));
@@ -179,7 +185,7 @@ namespace Panacea.GTM300
             hud.SetMode(false);
             sync.KeywordsOnly = false;
             yield return null;
-            ok &= text.text == GTM300PtLexicon.Phrases[3];
+            ok &= text.text == GTM300PtLexicon.Phrases[3] && header.text == GTM300PtLexicon.Phrases[2];
             // An identical new transcript cannot inherit the previous one's emphasis.
             speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
             yield return null;
@@ -192,6 +198,63 @@ namespace Panacea.GTM300
             ok &= sync.Finish(5, true) && rendered;
             Debug.Log($"[PT-SYNC-TEST] success={ok}");
             Application.Quit(ok ? 0 : 7);
+        }
+
+        private IEnumerator CheckFit(GTM300RuntimeTuner tuner, GTM300KoreanSpeechCaption speech, string folder)
+        {
+            var left = GameObject.Find("EyeLeft")?.GetComponent<Camera>();
+            var right = GameObject.Find("EyeRight")?.GetComponent<Camera>();
+            if (tuner == null || left == null || right == null) { Application.Quit(8); yield break; }
+            speech.ShowExample(7);
+            Canvas.ForceUpdateCanvases();
+            int checkedViews = 0, errors = 0;
+            float margin = 1;
+            var corners = new Vector3[4];
+            float Bounds(Camera camera, Transform target, Rect region)
+            {
+                var rect = (RectTransform)target;
+                rect.GetWorldCorners(corners);
+                float inset = 1;
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector3 world = corners[0] + (corners[3]-corners[0]) * (i < 2 ? region.xMin : region.xMax)
+                        + (corners[1]-corners[0]) * (i == 1 || i == 2 ? region.yMax : region.yMin);
+                    var p = camera.WorldToViewportPoint(world);
+                    if (p.z < camera.nearClipPlane || p.z > camera.farClipPlane) return -1;
+                    inset = Mathf.Min(inset, Mathf.Min(p.x, 1-p.x), Mathf.Min(p.y, 1-p.y));
+                }
+                return inset;
+            }
+            foreach (GTM300EyeMode eyes in Enum.GetValues(typeof(GTM300EyeMode)))
+            {
+                for (int x = 0; x < 5; x++)
+                for (int y = 0; y < 5; y++)
+                for (int size = 0; size < 5; size++)
+                {
+                    tuner.TestLayout(eyes, x, y, size);
+                    foreach (var camera in new[] { left, right })
+                    {
+                        if (!camera.enabled) continue;
+                        checkedViews++;
+                        float caption = Bounds(camera, tuner.captionObject, new Rect(0,0,1,1));
+                        // Alpha silhouette envelope above the lower fade in the 54 PT clips.
+                        float avatar = Bounds(camera, tuner.avatarObject, Rect.MinMaxRect(.06f,.18f,.84f,.89f));
+                        margin = Mathf.Min(margin, caption, avatar);
+                        if (caption >= .01f && avatar >= .01f) continue;
+                        if (++errors <= 5) Debug.LogWarning($"[PT-FIT] {eyes} {camera.name} x={x} y={y} size={size} cap={caption:F3} avatar={avatar:F3}");
+                    }
+                }
+                yield return null;
+            }
+            tuner.ResetToDefault();
+            yield return Capture(Path.Combine(folder,"fit.png"));
+            tuner.PreviewDevices();
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            Debug.Log($"[PT-DEVICE] inputCount={speech.InputDevices.Length} matchingInput={speech.IsGlassesMicrophoneDetected} recording={speech.offlineWhisper.IsRecording}");
+            bool ok = rendered && checkedViews == 500 && errors == 0;
+            Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} errors={errors}");
+            Application.Quit(ok ? 0 : 8);
         }
 
         private IEnumerator TestQueue(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
@@ -266,6 +329,13 @@ namespace Panacea.GTM300
             var played = new List<string>();
             void Record(string id) { if (id != null) played.Add(id); }
             signs.OnSign += Record;
+            var args = Environment.GetCommandLineArgs();
+            int option = Array.IndexOf(args, "-gtmPtCycles");
+            int cycles = option >= 0 && option+1 < args.Length && int.TryParse(args[option+1], out int n)
+                ? Mathf.Clamp(n, 1, 50) : 1;
+            float started = Time.realtimeSinceStartup;
+            int initial = signs.Completed;
+            for (int round = 0; round < cycles; ++round)
             foreach (int number in GTM300PtLexicon.DemoOrder)
             {
                 played.Clear();
@@ -283,8 +353,8 @@ namespace Panacea.GTM300
                 speech.ResetCaption();
             }
             signs.OnSign -= Record;
-            demosPassed &= sync.Finish(25);
-            Debug.Log($"[PT-DEMO] success={demosPassed}");
+            demosPassed &= sync.Finish(25 * cycles);
+            Debug.Log($"[PT-DEMO] success={demosPassed} cycles={cycles} completed={signs.Completed-initial} elapsed={Time.realtimeSinceStartup-started:F1}");
         }
 
         private IEnumerator TestSentences(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)

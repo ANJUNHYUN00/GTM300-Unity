@@ -122,8 +122,8 @@ namespace Panacea.GTM300
 
         public void Display(string text, string previous, bool waiting, bool failed)
         {
-            sentence = text ?? "";
-            prior = previous ?? "";
+            sentence = GTM300TextUtil.Caption(text);
+            prior = GTM300TextUtil.Caption(previous);
             listening = waiting;
             error = failed;
             Sync(true);
@@ -219,7 +219,7 @@ namespace Panacea.GTM300
             int count = rowSource == null ? 0 : Mathf.Min(3, rowSource.Keywords.Length);
             bool focus = onlyKeywords && count > 0;
             bool history = !focus && !error && (previousCue != null || (!string.IsNullOrEmpty(prior) && prior.Length <= 43));
-            context.text = previousCue != null ? "이전 수어   ·   " + previousCue.Item.label : history ? prior : "";
+            context.text = previousCue != null ? "이전 수어   " + GTM300TextUtil.Caption(previousCue.Item.label) : history ? prior : "";
             context.color = History;
             context.fontStyle = previousCue == null ? FontStyle.Normal : FontStyle.Bold;
             body.text = focus ? "" : sentence;
@@ -241,7 +241,7 @@ namespace Panacea.GTM300
             {
                 chips[i].transform.parent.gameObject.SetActive(i < count);
                 if (i >= count) continue;
-                chips[i].text = rowSource.Keywords[i];
+                chips[i].text = GTM300TextUtil.Caption(rowSource.Keywords[i]);
                 widths[i] = Mathf.Clamp(chips[i].preferredWidth + 90, 188, 510);
                 total += widths[i];
             }

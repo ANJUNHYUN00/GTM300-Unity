@@ -46,7 +46,7 @@ namespace Panacea.GTM300
                     if (previous)
                     {
                         previousFrames++;
-                        ok &= history.text == "이전 수어   ·   " + cue.Item.label;
+                        ok &= history.text == "이전 수어   " + cue.Item.label;
                     }
                     else
                     {

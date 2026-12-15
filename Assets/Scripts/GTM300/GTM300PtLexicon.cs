@@ -105,6 +105,8 @@ namespace Panacea.GTM300
 
         public GTM300KeywordResult Match(string text)
         {
+            // All offsets are measured on the same plain text the HUD presents.
+            text = GTM300TextUtil.Caption(text);
             if (string.IsNullOrWhiteSpace(text)) return null;
             var hits = new List<(int index, int length, GTM300SignManifestItem item)>();
             string folded = text.Normalize().ToLowerInvariant();
