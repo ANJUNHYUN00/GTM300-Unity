@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.Video;
 
 namespace Panacea.GTM300
 {
@@ -21,24 +22,36 @@ namespace Panacea.GTM300
 
         private bool rendered = true;
         private bool demosPassed = true;
-        private IEnumerator Capture(string path)
+        private static void RenderFrame(Texture2D frame)
         {
-            yield return new WaitForEndOfFrame();
             // A hidden Windows player can skip presentation. Render the same world-space
             // canvases from the active camera to a readable surface.
             var camera = GameObject.Find("EyeLeft")?.GetComponent<Camera>() ?? Camera.main;
             var previous = RenderTexture.active;
-            var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24);
+            var original = camera.targetTexture;
+            var target = RenderTexture.GetTemporary(frame.width, frame.height, 24);
+            try
+            {
+                camera.targetTexture = target;
+                Canvas.ForceUpdateCanvases();
+                camera.Render();
+                RenderTexture.active = target;
+                frame.ReadPixels(new Rect(0,0,target.width,target.height), 0,0);
+                frame.Apply();
+            }
+            finally
+            {
+                camera.targetTexture = original;
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+            }
+        }
+
+        private IEnumerator Capture(string path)
+        {
+            yield return new WaitForEndOfFrame();
             var frame = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
-            camera.targetTexture = target;
-            Canvas.ForceUpdateCanvases();
-            camera.Render();
-            RenderTexture.active = target;
-            frame.ReadPixels(new Rect(0,0,target.width,target.height), 0,0);
-            frame.Apply();
-            camera.targetTexture = null;
-            RenderTexture.active = previous;
-            RenderTexture.ReleaseTemporary(target);
+            RenderFrame(frame);
             File.WriteAllBytes(path, frame.EncodeToPNG());
             var pixels = frame.GetPixels32();
             int top = 0, bottom = 0;
@@ -67,6 +80,21 @@ namespace Panacea.GTM300
             var speech = FindObjectOfType<GTM300KoreanSpeechCaption>();
             var signs = FindObjectOfType<GTM300SignVideoPlayer>();
             if (speech == null || signs == null) { Debug.LogError("[PT-TEST] scene missing"); Application.Quit(2); yield break; }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtPreview") >= 0)
+            {
+                yield return RecordPreview(speech, signs, folder);
+                yield break;
+            }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtRecovery") >= 0)
+            {
+                yield return CheckRecovery(speech, signs);
+                yield break;
+            }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtAllClips") >= 0)
+            {
+                yield return CheckAllClips(speech, signs);
+                yield break;
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtFit") >= 0)
             {
                 yield return CheckFit(tuner, speech, folder);
@@ -147,6 +175,109 @@ namespace Panacea.GTM300
             Application.Quit(ok && demosPassed ? 0 : 3);
         }
 
+        // Opt-in preview from the eye camera only. Use actual presentation times
+        // so a slower readback never changes the apparent signing speed.
+        private IEnumerator RecordPreview(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)
+        {
+            Application.targetFrameRate = 30;
+            string path = Path.Combine(folder, "preview-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff"));
+            Directory.CreateDirectory(path);
+            var frame = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
+            var sync = new GTM300PtSyncCheck();
+            StartCoroutine(sync.Watch(speech, signs));
+            var end = new WaitForEndOfFrame();
+            int count = 0;
+            bool first = false, second = false;
+            double start = Time.realtimeSinceStartupAsDouble, previous = start, done = double.PositiveInfinity;
+            using (var output = new StreamWriter(Path.Combine(path, "frames.ffconcat")))
+            {
+                output.WriteLine("ffconcat version 1.0");
+                while (Time.realtimeSinceStartupAsDouble-start < 20)
+                {
+                    yield return end;
+                    double now = Time.realtimeSinceStartupAsDouble;
+                    RenderFrame(frame);
+                    string name = $"{count:D4}.jpg";
+                    File.WriteAllBytes(Path.Combine(path, name), frame.EncodeToJPG(97));
+                    if (count > 0) output.WriteLine(FormattableString.Invariant($"duration {now-previous:F6}"));
+                    output.WriteLine("file " + name);
+                    output.WriteLine("option framerate 1000");
+                    previous = now;
+                    count++;
+                    if (!first && now-start >= .5) { first = true; speech.ShowExample(3); }
+                    if (!second && signs.CurrentId == "69" && signs.Progress > .58)
+                    { second = true; speech.ShowExample(4); }
+                    if (second && !signs.Busy) done = Math.Min(done, now);
+                    if (now-done > .65) break;
+                }
+            }
+            Destroy(frame);
+            bool ok = sync.Finish(5, true) && signs.Completed == 5 && !signs.Busy && signs.Failed == 0;
+            Debug.Log($"[PT-PREVIEW] success={ok} frames={count} seconds={previous-start:F2}");
+            Application.Quit(ok ? 0 : 11);
+        }
+
+        private IEnumerator CheckRecovery(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        {
+            var events = new List<string>();
+            void Record(string id) { if (id != null) events.Add(id); }
+            signs.OnSign += Record;
+            var sync = new GTM300PtSyncCheck();
+            StartCoroutine(sync.Watch(speech, signs));
+            var surface = signs.transform.Find("PT Sign").GetComponent<UnityEngine.UI.RawImage>();
+            var rest = surface.texture;
+            speech.ShowExample(4);
+            float limit = Time.realtimeSinceStartup + 15;
+            bool paused = false;
+            while (signs.Busy && Time.realtimeSinceStartup < limit)
+            {
+                if (!paused && signs.CurrentId == "46" && signs.Progress > .3)
+                {
+                    var video = signs.GetComponents<VideoPlayer>().FirstOrDefault(v => v.texture == surface.texture);
+                    if (video != null)
+                    {
+                        video.Pause();
+                        paused = true;
+                    }
+                }
+                yield return null;
+            }
+            signs.OnSign -= Record;
+            bool ok = sync.Finish(2) && paused && !signs.Busy && signs.Failed == 0 &&
+                      signs.Completed == 2 && signs.Resumes == 1 && string.Join(",",events) == "57,46" &&
+                      surface.texture == rest && rest != null && signs.MotionWeight == 0;
+            Debug.Log($"[PT-RECOVERY] success={ok} paused={paused} resumes={signs.Resumes} completed={signs.Completed}");
+            Application.Quit(ok ? 0 : 9);
+        }
+
+        private IEnumerator CheckAllClips(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        {
+            var items = new GTM300PtLexicon(Application.streamingAssetsPath).Items.Where(x => x.HasMotion).ToArray();
+            var sync = new GTM300PtSyncCheck { KeywordsOnly = true };
+            var hud = speech.GetComponent<GTM300GlassHud>();
+            hud.SetMode(true);
+            var played = new List<string>();
+            void Record(string id) { if (id != null) played.Add(id); }
+            signs.OnSign += Record;
+            StartCoroutine(sync.Watch(speech, signs));
+            bool ok = items.Length >= 54;
+            for (int i = 0; i < items.Length; i += 3)
+            {
+                var group = items.Skip(i).Take(3).ToArray();
+                var labels = group.Select(x => x.label).ToList();
+                var cues = group.Select((x,k) => new GTM300SignCue(x,k,0,0)).ToArray();
+                hud.Keywords(new GTM300KeywordResult(string.Join(" ",labels), labels, cues));
+                float limit = Time.realtimeSinceStartup + 25;
+                while (signs.Busy && Time.realtimeSinceStartup < limit) yield return null;
+                if (signs.Busy) { ok = false; break; }
+            }
+            signs.OnSign -= Record;
+            ok &= sync.Finish(items.Length) && signs.Failed == 0 && signs.Completed == items.Length &&
+                  played.SequenceEqual(items.Select(x => x.wordId));
+            Debug.Log($"[PT-CLIPS] success={ok} completed={signs.Completed} primed={signs.Primed} resumes={signs.Resumes}");
+            Application.Quit(ok ? 0 : 10);
+        }
+
         private IEnumerator TestSync(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)
         {
             var sync = new GTM300PtSyncCheck();
@@ -208,8 +339,28 @@ namespace Panacea.GTM300
             speech.ShowExample(7);
             Canvas.ForceUpdateCanvases();
             int checkedViews = 0, errors = 0;
-            float margin = 1;
+            float margin = 1, handGap = 1;
             var corners = new Vector3[4];
+            float CaptionClearance(Camera camera)
+            {
+                // Sample both ends of the fingertip envelope against the
+                // projected caption edge. Optical calibration can tilt this line.
+                ((RectTransform)tuner.captionObject).GetWorldCorners(corners);
+                Vector2 leftTop = camera.WorldToViewportPoint(corners[1]);
+                Vector2 rightTop = camera.WorldToViewportPoint(corners[2]);
+                if (rightTop.x <= leftTop.x) return -1;
+                ((RectTransform)tuner.avatarObject).GetWorldCorners(corners);
+                float clearance = 1;
+                for (int i = 0; i < 2; i++)
+                {
+                    var point = corners[0] + (corners[3]-corners[0]) * (i == 0 ? .06f : .84f)
+                                            + (corners[1]-corners[0]) * .06f;
+                    Vector2 p = camera.WorldToViewportPoint(point);
+                    float t = (p.x-leftTop.x)/(rightTop.x-leftTop.x);
+                    clearance = Mathf.Min(clearance, p.y-Mathf.LerpUnclamped(leftTop.y, rightTop.y, t));
+                }
+                return clearance;
+            }
             float Bounds(Camera camera, Transform target, Rect region)
             {
                 var rect = (RectTransform)target;
@@ -227,21 +378,26 @@ namespace Panacea.GTM300
             }
             foreach (GTM300EyeMode eyes in Enum.GetValues(typeof(GTM300EyeMode)))
             {
+                // Include independently adjusted positions, especially a low
+                // avatar facing a high caption in the opposite screen corner.
+                for (int opposite = 0; opposite <= 1; ++opposite)
                 for (int x = 0; x < 5; x++)
                 for (int y = 0; y < 5; y++)
                 for (int size = 0; size < 5; size++)
                 {
-                    tuner.TestLayout(eyes, x, y, size);
+                    tuner.TestLayout(eyes, x, y, size, opposite == 1);
                     foreach (var camera in new[] { left, right })
                     {
                         if (!camera.enabled) continue;
                         checkedViews++;
                         float caption = Bounds(camera, tuner.captionObject, new Rect(0,0,1,1));
-                        // Alpha silhouette envelope above the lower fade in the 54 PT clips.
-                        float avatar = Bounds(camera, tuner.avatarObject, Rect.MinMaxRect(.06f,.18f,.84f,.89f));
+                        // Include the lowered fingertips in the 54 PT clips.
+                        float avatar = Bounds(camera, tuner.avatarObject, Rect.MinMaxRect(.06f,.06f,.84f,.89f));
+                        float gap = CaptionClearance(camera);
+                        handGap = Mathf.Min(handGap, gap);
                         margin = Mathf.Min(margin, caption, avatar);
-                        if (caption >= .01f && avatar >= .01f) continue;
-                        if (++errors <= 5) Debug.LogWarning($"[PT-FIT] {eyes} {camera.name} x={x} y={y} size={size} cap={caption:F3} avatar={avatar:F3}");
+                        if (caption >= .029f && avatar >= .029f && gap >= .01f) continue;
+                        if (++errors <= 5) Debug.LogWarning($"[PT-FIT] {eyes} {camera.name} x={x} y={y} size={size} opposite={opposite} cap={caption:F3} avatar={avatar:F3} handGap={gap:F3}");
                     }
                 }
                 yield return null;
@@ -252,8 +408,8 @@ namespace Panacea.GTM300
             yield return null;
             yield return new WaitForEndOfFrame();
             Debug.Log($"[PT-DEVICE] inputCount={speech.InputDevices.Length} matchingInput={speech.IsGlassesMicrophoneDetected} recording={speech.offlineWhisper.IsRecording}");
-            bool ok = rendered && checkedViews == 500 && errors == 0;
-            Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} errors={errors}");
+            bool ok = rendered && checkedViews == 1000 && errors == 0;
+            Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} errors={errors}");
             Application.Quit(ok ? 0 : 8);
         }
 
@@ -354,7 +510,7 @@ namespace Panacea.GTM300
             }
             signs.OnSign -= Record;
             demosPassed &= sync.Finish(25 * cycles);
-            Debug.Log($"[PT-DEMO] success={demosPassed} cycles={cycles} completed={signs.Completed-initial} elapsed={Time.realtimeSinceStartup-started:F1}");
+            Debug.Log($"[PT-DEMO] success={demosPassed} cycles={cycles} completed={signs.Completed-initial} elapsed={Time.realtimeSinceStartup-started:F1} primed={signs.Primed} resumes={signs.Resumes}");
         }
 
         private IEnumerator TestSentences(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)

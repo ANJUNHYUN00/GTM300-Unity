@@ -11,6 +11,10 @@ namespace Panacea.GTM300
     {
         private readonly HashSet<GTM300SignCue> observed = new HashSet<GTM300SignCue>();
         private int frames, mismatches, previousFrames;
+        private int handoffs, blankFrames;
+        private float sumGap, longestGap, lastVisible, largestStep, lastWeight;
+        private GTM300SignCue lastCue;
+        private GTM300KeywordResult lastResult;
         private bool stopped;
         internal bool KeywordsOnly;
 
@@ -37,6 +41,25 @@ namespace Panacea.GTM300
                 frames++;
                 var cue = signs.CurrentCue;
                 float weight = cue == null ? 0 : avatar.material.GetFloat("_Motion");
+                if (!avatar.enabled || avatar.texture == null) blankFrames++;
+                largestStep = Mathf.Max(largestStep, Mathf.Abs(weight-lastWeight));
+                lastWeight = weight;
+                if (cue != null)
+                {
+                    float now = Time.realtimeSinceStartup;
+                    if (lastCue != null && cue != lastCue && lastResult == signs.CurrentResult)
+                    {
+                        // End of the last displayed frame to end of the first
+                        // displayed frame, including one normal render interval.
+                        float gap = now - lastVisible;
+                        sumGap += gap;
+                        longestGap = Mathf.Max(longestGap, gap);
+                        handoffs++;
+                    }
+                    lastVisible = now;
+                    lastCue = cue;
+                    lastResult = signs.CurrentResult;
+                }
                 bool previous = cue != null && !KeywordsOnly && (signs.CurrentResult != extractor.LastResult ||
                     text.text.Replace('\n',' ') != signs.CurrentResult.SourceText);
                 bool ok = true;
@@ -69,7 +92,8 @@ namespace Panacea.GTM300
         internal bool Finish(int expected, bool requireOverlap = false)
         {
             stopped = true;
-            bool ok = frames > 0 && mismatches == 0 && observed.Count == expected && (!requireOverlap || previousFrames > 0);
+            bool ok = frames > 0 && blankFrames == 0 && mismatches == 0 && observed.Count == expected && (!requireOverlap || previousFrames > 0);
+            Debug.Log($"[PT-TRANSITION] count={handoffs} meanMs={sumGap*1000/Mathf.Max(1,handoffs):F1} maxMs={longestGap*1000:F1} maxWeightStep={largestStep:F3} blankFrames={blankFrames}");
             Debug.Log($"[PT-SYNC] success={ok} signs={observed.Count}/{expected} frames={frames} previous={previousFrames} mismatches={mismatches}");
             return ok;
         }

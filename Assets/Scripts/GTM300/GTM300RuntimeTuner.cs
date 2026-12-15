@@ -239,15 +239,15 @@ namespace Panacea.GTM300
                 float cx = Mathf.Lerp(capEdge, 1-capEdge, captionHorizontalLevel/4f);
                 float ch = cap * 310 / 1180 / height;
                 float cy = Mathf.Clamp(.21f + (captionVerticalLevel-2)*captionViewportGapStep, .06f+ch/2, .4f);
-                // Reserve the caption and a small gap before fitting the signing
-                // region. The avatar's transparent lower edge can sit behind it.
-                float bottom = componentMode == ComponentMode.AvatarOnly ? .04f : cy + ch/2 + .012f;
-                av = Mathf.Min(av, height * (.955f - bottom) / .80f);
+                // Resting fingertips extend down to 6% of the source image.
+                // Keep those pixels above the caption throughout a handoff.
+                float bottom = componentMode == ComponentMode.AvatarOnly ? .04f : cy + ch/2 + .018f;
+                av = Mathf.Min(av, height * (.963f - bottom) / .83f);
                 avatarBaseScale = Vector3.one * (av/864f);
                 float avEdge = Mathf.Min(.5f, Mathf.Max(viewportHorizontalPadding, av*.50f/width));
                 float x = Mathf.Lerp(avEdge, 1-avEdge, avatarHorizontalLevel/4f);
                 float y = Mathf.Clamp(avatarViewportCenterY-.006f + (avatarVerticalLevel-2)*avatarViewportStep*.5f,
-                                      bottom+av/height*.36f, .955f-av/height*.44f);
+                                      bottom+av/height*.44f, .963f-av/height*.39f);
                 avatarPos = LocalPointAtViewport(avatarObject.parent,layoutCamera,x,y,defaultAvatarPosition.z);
                 captionPos = LocalPointAtViewport(captionObject.parent,layoutCamera,cx,cy,defaultAvatarPosition.z);
                 avatarScale = captionScale = 1;
@@ -302,26 +302,36 @@ namespace Panacea.GTM300
         // The two calibrated projections have different offsets and a slight tilt.
         // Fit the union of their projected corners, not just the canvas centre.
         // Run on layout changes only, so head tracking never triggers a reflow.
-        private static void FitToEyes(Transform target, Camera eye, Rect area)
+        private static void FitToEyes(Transform target, Camera eye, Rect area, RectTransform caption = null)
         {
             if (eye == null || !(target is RectTransform canvas)) return;
             const float inset = .03f;
             var other = GTM300EyeLayout.OtherActiveEye(eye);
-            for (int iteration = 0; iteration < 4; ++iteration)
+            for (int iteration = 0; iteration < 6; ++iteration)
             {
                 Vector2 low = Vector2.positiveInfinity, high = Vector2.negativeInfinity;
-                void Include(Camera view, Vector3 world)
+                float lift = float.NegativeInfinity;
+                void Include(Camera view, Vector3 world, bool bottom)
                 {
                     Vector2 point = view.WorldToViewportPoint(world);
                     low = Vector2.Min(low, point);
                     high = Vector2.Max(high, point);
+                    if (!bottom || caption == null) return;
+                    // The caption has already been moved inside both lenses.
+                    // Measure its top edge at the same projected x as the hands.
+                    var r = caption.rect;
+                    Vector2 a = view.WorldToViewportPoint(caption.TransformPoint(new Vector3(r.xMin, r.yMax)));
+                    Vector2 b = view.WorldToViewportPoint(caption.TransformPoint(new Vector3(r.xMax, r.yMax)));
+                    if (b.x <= a.x) return;
+                    float edge = Mathf.LerpUnclamped(a.y, b.y, (point.x-a.x)/(b.x-a.x));
+                    lift = Mathf.Max(lift, edge + .012f - point.y);
                 }
                 for (int i = 0; i < 4; ++i)
                 {
                     Vector2 uv = new Vector2(i < 2 ? area.xMin : area.xMax, i % 2 == 0 ? area.yMin : area.yMax);
                     Vector3 world = canvas.TransformPoint(Rect.NormalizedToPoint(canvas.rect, uv));
-                    Include(eye, world);
-                    if (other != null) Include(other, world);
+                    Include(eye, world, i % 2 == 0);
+                    if (other != null) Include(other, world, i % 2 == 0);
                 }
                 Vector2 extent = high-low;
                 float largest = Mathf.Max(extent.x, extent.y);
@@ -330,8 +340,16 @@ namespace Panacea.GTM300
                     canvas.localScale *= (1-2*inset-.005f)/largest;
                     continue;
                 }
+                float minY = Mathf.Max(lift, inset-low.y), maxY = 1-inset-high.y;
+                if (minY > maxY)
+                {
+                    // Move first when possible. Shrink only when the available
+                    // headroom cannot clear both wrists in the current layout.
+                    canvas.localScale *= Mathf.Max(.5f, 1-(minY-maxY+.004f)/extent.y);
+                    continue;
+                }
                 Vector2 delta = new Vector2(Mathf.Clamp(0, inset-low.x, 1-inset-high.x),
-                                            Mathf.Clamp(0, inset-low.y, 1-inset-high.y));
+                                            Mathf.Clamp(0, minY, maxY));
                 if (delta.sqrMagnitude < .0000001f) return;
                 Vector3 centre = eye.WorldToViewportPoint(canvas.position);
                 canvas.position += eye.ViewportToWorldPoint(centre + (Vector3)delta) - eye.ViewportToWorldPoint(centre);
@@ -359,16 +377,6 @@ namespace Panacea.GTM300
                 desktop.fieldOfView = 2 * Mathf.Rad2Deg * Mathf.Atan(height/(2*distance));
             }
 
-            if (avatarObject != null)
-            {
-                avatarObject.localPosition = avatarPos;
-                avatarObject.localScale = avatarBaseScale * avatarScale;
-                FitToEyes(avatarObject, eye, Rect.MinMaxRect(.06f,.18f,.84f,.89f));
-                avatarPos = avatarObject.localPosition;
-                var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
-                if (photo != null) photo.SetHome(avatarPos);
-            }
-
             if (captionObject != null)
             {
                 captionObject.localPosition = captionPos;
@@ -377,6 +385,17 @@ namespace Panacea.GTM300
                 captionPos = captionObject.localPosition;
                 var canvas = captionObject.GetComponent<Canvas>();
                 if (canvas != null) canvas.worldCamera = eye;
+            }
+
+            if (avatarObject != null)
+            {
+                avatarObject.localPosition = avatarPos;
+                avatarObject.localScale = avatarBaseScale * avatarScale;
+                var below = componentMode == ComponentMode.AvatarAndCaption ? captionObject as RectTransform : null;
+                FitToEyes(avatarObject, eye, Rect.MinMaxRect(.06f,.06f,.84f,.89f), below);
+                avatarPos = avatarObject.localPosition;
+                var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
+                if (photo != null) photo.SetHome(avatarPos);
             }
 
             ApplyCaptionContent();
@@ -423,12 +442,14 @@ namespace Panacea.GTM300
         /// </summary>
         private void ApplyEyeMode() { eyeApplied = GTM300EyeLayout.Apply(eyeMode); }
 
-        internal void TestLayout(GTM300EyeMode eyes, int horizontal, int vertical, int size)
+        internal void TestLayout(GTM300EyeMode eyes, int horizontal, int vertical, int size, bool opposite)
         {
             if (!GTM300PtSmoke.Requested) return;
             eyeMode = eyes;
-            avatarHorizontalLevel = captionHorizontalLevel = horizontal;
-            avatarVerticalLevel = captionVerticalLevel = vertical;
+            avatarHorizontalLevel = horizontal;
+            avatarVerticalLevel = vertical;
+            captionHorizontalLevel = opposite ? 4-horizontal : horizontal;
+            captionVerticalLevel = opposite ? 4-vertical : vertical;
             avatarSizeLevel = captionSizeLevel = size;
             Apply();
         }

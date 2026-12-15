@@ -21,6 +21,8 @@ namespace Panacea.GTM300
         internal double Progress => visible && active.video.length > 0 ? active.video.time / active.video.length : 0;
         public int Completed { get; private set; }
         public int Failed { get; private set; }
+        internal int Resumes { get; private set; }
+        internal int Primed { get; private set; }
         internal GTM300OfflineWhisperStt SpeechInput { get; set; }
         public int Superseded { get; private set; }
         public bool Busy => queue.Count != 0;
@@ -42,6 +44,9 @@ namespace Panacea.GTM300
             public GTM300SignCue cue;
             public float deadline;
             public bool failed, ended;
+            public bool warming, parked, retried;
+            public long lastFrame;
+            public float progressAt;
         }
 
         private readonly List<Utterance> queue = new List<Utterance>(MaxUtterances);
@@ -156,7 +161,8 @@ namespace Panacea.GTM300
             next = active == a ? b : a;
             next.utterance = sentence;
             next.cue = sentence.items[sentence.prepared++];
-            next.failed = next.ended = false;
+            next.failed = next.ended = next.warming = next.parked = next.retried = false;
+            next.lastFrame = -1;
             next.deadline = Time.realtimeSinceStartup + 6;
             next.video.url = Path.Combine(Application.streamingAssetsPath, next.cue.Item.path);
             next.video.Prepare();
@@ -187,29 +193,83 @@ namespace Panacea.GTM300
             return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
         }
 
+        // Prepare() opens the decoder, but its texture may still be empty. Decode
+        // the first frame off screen while the preceding gesture is playing.
+        private void WarmNext()
+        {
+            if (next == null || next.failed || next.parked || !next.video.isPrepared) return;
+            var video = next.video;
+            if (!next.warming)
+            {
+                next.warming = true;
+                if (video.canSetPlaybackSpeed) video.playbackSpeed = 1;
+                video.Play();
+                return;
+            }
+            if (video.frame < 0 || video.texture == null) return;
+            video.Pause();
+            next.parked = true;
+        }
+
+        private void PresentFrame(float now)
+        {
+            var v = active.video;
+            long frame = v.frame;
+            if (v.texture == null || frame < 0 || frame < active.lastFrame) return;
+            if (frame > active.lastFrame)
+            {
+                active.lastFrame = frame;
+                active.progressAt = now;
+            }
+            // Blend only the short neutral edges. A single decoded pose drives
+            // the avatar and all three highlights, including after a restart.
+            float edge = v.frameCount > 1 ? Mathf.Min(frame, (long)v.frameCount - 1 - frame) : frame;
+            MotionWeight = idle == null ? 1 : Mathf.SmoothStep(0, 1, edge / Mathf.Max(1, v.frameRate * .11f));
+            material.SetFloat("_Motion", MotionWeight);
+            if (visible) return;
+            surface.texture = v.texture;
+            surface.enabled = visible = true;
+            OnSign?.Invoke(CurrentId);
+            Debug.Log("[GTM300-SIGN] start " + CurrentId);
+        }
+
+        private void CheckProgress(float now)
+        {
+            var v = active.video;
+            float still = now - active.progressAt;
+            // Some decoders present the last frame without reporting the loop
+            // point. Never infer completion from elapsed wall time alone.
+            if (visible && v.frameCount > 1 && active.lastFrame >= (long)v.frameCount-1)
+            {
+                if (still >= .08f) active.ended = true;
+                return;
+            }
+            if (still < (visible ? .50f : 1.25f)) return;
+            if (active.retried)
+            {
+                if (still >= 1.5f) active.failed = true;
+                return;
+            }
+            active.retried = true;
+            active.progressAt = now;
+            Resumes++;
+            Debug.LogWarning($"[GTM300-SIGN] resume {active.cue.WordId} frame={active.lastFrame}");
+            if (v.isPlaying)
+            {
+                v.Pause();
+                if (v.canSetTime && active.lastFrame >= 0) v.frame = active.lastFrame;
+            }
+            v.Play();
+        }
+
         private void Update()
         {
             if (!Busy) return;
             float now = Time.realtimeSinceStartup;
             if (active != null)
             {
-                var v = active.video;
-                long frame = v.frame;
-                if (!visible && v.texture != null && frame >= 0)
-                {
-                    surface.texture = v.texture;
-                    surface.enabled = visible = true;
-                    OnSign?.Invoke(CurrentId);
-                    Debug.Log("[GTM300-SIGN] start " + CurrentId);
-                }
-                if (visible && frame >= 0)
-                {
-                    // One decoded frame drives both the neutral-pose blend and the HUD.
-                    // Neither a delayed decoder nor a speed change can advance the highlight alone.
-                    float edge = v.frameCount > 1 ? Mathf.Min(frame, (long)v.frameCount - 1 - frame) : frame;
-                    MotionWeight = idle == null ? 1 : Mathf.SmoothStep(0, 1, edge / Mathf.Max(1, v.frameRate * .08f));
-                    material.SetFloat("_Motion", MotionWeight);
-                }
+                if (!active.failed) PresentFrame(now);
+                if (!active.failed && !active.ended) CheckProgress(now);
                 if (active.ended || active.failed || now > active.deadline)
                 {
                     if (visible && active.ended && !active.failed) Completed++;
@@ -226,14 +286,21 @@ namespace Panacea.GTM300
                 next = null;
                 Failed++;
             }
-            if (active == null && next != null && next.video.isPrepared)
+            if (active != null) WarmNext();
+            else if (next != null && next.video.isPrepared)
             {
                 active = next;
                 next = null;
                 var v = active.video;
                 if (v.canSetPlaybackSpeed) v.playbackSpeed = Speed(active.utterance, now);
+                active.progressAt = now;
                 active.deadline = now + Mathf.Max(8, (float)v.length * 1.6f + 2);
-                v.Play();
+                if (active.parked)
+                {
+                    Primed++;
+                    PresentFrame(now);
+                }
+                if (!active.warming || active.parked) v.Play();
             }
             PrepareNext();
         }

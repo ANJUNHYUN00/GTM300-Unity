@@ -18,6 +18,7 @@ Shader "GTM300/TransparentSign"
             #include "UnityCG.cginc"
             sampler2D _MainTex;
             sampler2D _Rest;
+            float4 _MainTex_TexelSize;
             half _Motion;
             struct v2f { float4 vertex: SV_POSITION; float2 uv: TEXCOORD0; fixed4 color: COLOR; };
             v2f vert(appdata_full v)
@@ -36,7 +37,15 @@ Shader "GTM300/TransparentSign"
                     mask = LinearToGammaSpace(mask.xxx).r;
                 #endif
                 // Remove white matte fringe. Keep the full horizontal signing space.
-                half a = smoothstep(0.20, 0.94, mask) * smoothstep(0.08, 0.20, uv.y);
+                half a = smoothstep(0.20, 0.94, mask) * smoothstep(0.022, 0.115, uv.y);
+                // Restore small creases lost to scaling and compression. Limit
+                // contrast to opaque midtones to avoid bright silhouette halos.
+                float2 d = _MainTex_TexelSize.xy * 1.65;
+                half3 nearRgb = (tex2D(frame, uv+float2(d.x,0)).rgb + tex2D(frame, uv-float2(d.x,0)).rgb
+                               + tex2D(frame, uv+float2(0,d.y)).rgb + tex2D(frame, uv-float2(0,d.y)).rgb) * .25;
+                half detail = clamp(dot(rgb-nearRgb, half3(.213,.715,.072)), -.055, .055);
+                half light = smoothstep(.08, .38, rgb.r) * smoothstep(.94, 1, mask);
+                rgb += light * (detail*.65 + .026);
                 return half4(saturate(rgb * 1.38 + 0.008) * a, a);
             }
             fixed4 frag(v2f i): SV_Target
