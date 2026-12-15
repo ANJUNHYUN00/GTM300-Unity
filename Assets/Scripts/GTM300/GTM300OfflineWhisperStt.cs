@@ -23,6 +23,7 @@ namespace Panacea.GTM300
         [Header("Automatic Listening")]
         public bool automaticListening = true;
         public bool startAutomatically = true;
+        public bool adaptToRoom = true;
         [Range(0.005f, 0.10f)] public float voiceThreshold = 0.015f;
         [Range(0.4f, 2.5f)] public float trailingSilenceSeconds = 1.02f;
         [Header("Live Partial Captions")]
@@ -34,7 +35,10 @@ namespace Panacea.GTM300
         public bool IsRecording => clip != null;
         public string ActiveMicrophone => IsRecording ? device ?? "Windows 기본 입력" : "";
         public float InputLevel { get; private set; }
+        public float DetectionThreshold => adaptToRoom && IsRecording ? gate.Threshold : voiceThreshold;
+        public bool RoomLevelReady => adaptToRoom && IsRecording && gate.Calibrated;
         public bool IsTranscribing => worker != null && !preview;
+        internal bool SpeechUnderway => IsRecording && automaticListening && first >= 0 && voiceFrames >= rate*.08f;
         internal bool HasPendingAudio => worker != null || finals.Count > 0;
         public bool IsContinuousMode => automaticListening;
         public bool IsReady => File.Exists(CliPath) && File.Exists(ModelPath) &&
@@ -45,6 +49,8 @@ namespace Panacea.GTM300
         private string ModelPath => Path.Combine(Root, "ggml-base.bin");
 
         private AudioClip clip;
+        private readonly GTM300VoiceGate gate = new GTM300VoiceGate();
+        private const float DecodeAfter = .16f, SplitAfter = .44f, ConfirmAfter = .46f;
         private string device;
         private float[] block;
         private int rate, channels, step, cursor, voiceFrames;
@@ -126,6 +132,7 @@ namespace Panacea.GTM300
             block = new float[step*channels];
             total = boundary = cursor = 0;
             lastUpdate = Time.realtimeSinceStartup;
+            gate.Reset(voiceThreshold);
             ResetSegment();
         }
 
@@ -155,7 +162,7 @@ namespace Panacea.GTM300
                 // can be decoded. Yield to Update, never block the microphone or HUD.
                 // Keep enough headroom for the segment and its pre-roll on wrap.
                 if (streaming && automaticListening && first >= 0 && voiceFrames >= rate*.08f &&
-                    total-last >= rate*.56f && total-first+available < clip.samples-rate/2)
+                    total-last >= rate*SplitAfter && total-first+available < clip.samples-rate/2)
                 {
                     if (worker == null)
                     {
@@ -172,21 +179,32 @@ namespace Panacea.GTM300
                 foreach (float value in block) sum += value*value;
                 // Each block is 20 ms. Fast attack and a short decay leave quiet
                 // syllables visible on the operator's microphone meter.
-                InputLevel = Mathf.Max((float)Math.Sqrt(sum / block.Length), InputLevel * .86f);
+                float rms = (float)Math.Sqrt(sum / block.Length);
+                InputLevel = Mathf.Max(rms, InputLevel * .86f);
                 if (!automaticListening)
                 {
                     if (total >= rate*maxRecordingSeconds) { EndCapture(); return; }
                     continue;
                 }
-                if (sum >= voiceThreshold*voiceThreshold*block.Length)
+                bool backgroundOnly = false;
+                bool voiced = adaptToRoom ? gate.Observe(rms, voiceThreshold, out backgroundOnly) : rms >= voiceThreshold;
+                if (backgroundOnly && first >= 0 && total-first <= rate*.26f)
+                {
+                    ResetSegment();
+                    continue;
+                }
+                if (voiced)
                 {
                     // Speech can resume while a possible ending is still decoding. Remember
                     // exactly where it resumed so the new frames don't get dropped or replayed.
-                    if (preview && worker != null && tentativeEnd == last && tentativeEnd >= 0 &&
-                        total-step-last >= rate*.56f)
+                    if (preview && worker != null && tentativeEnd == last && tentativeEnd >= 0)
                     {
-                        resumedAt = total-step;
-                        voiceBeforePause = voiceFrames;
+                        if (total-step-last >= rate*SplitAfter)
+                        {
+                            resumedAt = total-step;
+                            voiceBeforePause = voiceFrames;
+                        }
+                        else CancelPreview(); // Still the same word or clause.
                     }
                     if (first < 0)
                     {
@@ -198,7 +216,7 @@ namespace Panacea.GTM300
                 }
                 if (first < 0) continue;
                 // Give the complete audio priority over a partial that stopped mid-word.
-                if (total-last >= rate*.26f && voiceFrames >= rate*.08f)
+                if (total-last >= rate*DecodeAfter && voiceFrames >= rate*.08f)
                 {
                     if (worker == null)
                     {
@@ -217,7 +235,7 @@ namespace Panacea.GTM300
                 }
             }
             if (enableLivePartialCaptions && automaticListening && first >= 0 && total >= nextPreview &&
-                total-last < rate*.20f && voiceFrames >= rate*.12f && worker == null)
+                total-last < rate*DecodeAfter && voiceFrames >= rate*.12f && worker == null)
             {
                 nextPreview = total + (int)(partialCaptionIntervalSeconds*rate);
                 Submit(true);
@@ -226,6 +244,7 @@ namespace Panacea.GTM300
 
         private void ResetSegment()
         {
+            gate.EndPhrase();
             tentativeEnd = resumedAt = -1;
             first = -1;
             voiceFrames = 0;
@@ -278,7 +297,11 @@ namespace Panacea.GTM300
             long end = automaticListening ? Math.Min(total, last+rate/4) : total;
             var pcm = new float[(int)(end-start)*channels];
             if (!clip.GetData(pcm, (int)(start % clip.samples))) return;
-            if (partial) StartWorker(pcm, rate, channels, true);
+            // Speculate before a full 250 ms tail exists. Preserve the decoder's
+            // padding without reading future samples from the microphone ring.
+            if (partial && total-last >= rate*DecodeAfter && end < last+rate/4)
+                Array.Resize(ref pcm, (int)(last+rate/4-start)*channels);
+            if (partial) StartWorker(pcm, rate, channels, true, total-last < rate*DecodeAfter);
             else
             {
                 CancelPreview();
@@ -297,7 +320,7 @@ namespace Panacea.GTM300
             StartWorker(item.pcm, item.rate, item.channels, false);
         }
 
-        private void StartWorker(float[] pcm, int hz, int count, bool partial)
+        private void StartWorker(float[] pcm, int hz, int count, bool partial, bool draft = false)
         {
             tentativeEnd = resumedAt = -1;
             tentativeShown = completePhrase = false;
@@ -307,7 +330,7 @@ namespace Panacea.GTM300
             var cancel = stop.Token;
             int threads = Mathf.Clamp(cpuThreads, 1, Math.Max(1, Environment.ProcessorCount-1));
             var decoder = session;
-            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, cancel), cancel);
+            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, draft, cancel), cancel);
         }
 
         private void FinishWorker()
@@ -319,7 +342,13 @@ namespace Panacea.GTM300
                 if (!tentativeShown)
                 {
                     completePhrase = GTM300PtLexicon.HasSentenceBoundary(worker.Result);
-                    if (enableLivePartialCaptions) speechCaption?.ReportOfflinePartial(worker.Result);
+                    if (enableLivePartialCaptions && !string.IsNullOrWhiteSpace(worker.Result))
+                    {
+                        speechCaption?.ReportOfflinePartial(worker.Result);
+                        // A pause already produced a fresh caption. Avoid a duplicate
+                        // decode as soon as the next syllable arrives.
+                        nextPreview = Math.Max(nextPreview, tentativeEnd + (long)(rate*partialCaptionIntervalSeconds));
+                    }
                     tentativeShown = true;
                 }
                 // Unknown or incomplete phrases keep the longer silence window. No text
@@ -329,7 +358,9 @@ namespace Panacea.GTM300
                     if (completePhrase)
                     {
                         preview = false;
-                        boundary = tentativeEnd + rate/4;
+                        // Short pauses may share silence on both sides. Never
+                        // include samples from the preceding voiced block.
+                        boundary = tentativeEnd;
                         first = resumedAt;
                         voiceFrames -= voiceBeforePause;
                         nextPreview = first + (int)(rate*partialMinimumAudioSeconds);
@@ -338,10 +369,10 @@ namespace Panacea.GTM300
                 }
                 else
                 {
-                    if (!completePhrase || total-last < rate*.60f) return;
+                    if (!completePhrase || total-last < rate*ConfirmAfter) return;
                     preview = false;
                     ResetSegment();
-                    boundary = last+rate/4;
+                    boundary = last;
                 }
             }
             var task = worker;
@@ -422,12 +453,15 @@ namespace Panacea.GTM300
 
         // Unity calls stay on the main thread. Both decoders receive the same mono audio.
         private static string Decode(GTM300WhisperSession decoder, string cli, string model, int threads, float[] pcm, int hz,
-                                     int count, CancellationToken cancel)
+                                     int count, bool draft, CancellationToken cancel)
         {
             const int target = 16000;
             int frames = pcm.Length/count;
             int length = Math.Max(target, (int)((long)frames*target/hz));
-            int context = Math.Min(1500, Math.Max(512, length/320 + 100));
+            // Only mid-speech previews can take the cheaper path. All endpoints,
+            // including those promoted from previews, use the full search.
+            int context = Math.Min(1500, Math.Max(draft ? 384 : 512, length/320 + 100));
+            int beam = draft ? 1 : 2;
             float[] mono = pcm;
             if (count != 1 || hz != target || frames != length)
             {
@@ -442,7 +476,16 @@ namespace Panacea.GTM300
                 }
             }
             cancel.ThrowIfCancellationRequested();
-            string decoded = decoder?.Decode(mono, threads, context, 2, cancel);
+            // Use one bounded gain for the whole utterance. Never amplify the
+            // input used for room calibration, the level meter or segmentation.
+            float peak = 0;
+            foreach (var x in mono) peak = Math.Max(peak, Math.Abs(x));
+            if (peak > 0 && peak < .15f)
+            {
+                float gain = Math.Min(24f, .6f/peak);
+                for (int i = 0; i < mono.Length; i++) mono[i] *= gain;
+            }
+            string decoded = decoder?.Decode(mono, threads, context, beam, cancel);
             cancel.ThrowIfCancellationRequested();
             if (decoded != null) return decoded;
             // A missing helper or a mismatched DLL can still use the standalone CLI.
@@ -470,7 +513,7 @@ namespace Panacea.GTM300
             var start = new ProcessStartInfo
             {
                 FileName = cli,
-                Arguments = $"-m \"{model}\" -f - -of memory -l ko -t {threads} -nt -np -bs 2 -bo 2 -nf -ac {context}",
+                Arguments = $"-m \"{model}\" -f - -of memory -l ko -t {threads} -nt -np -bs {beam} -bo {beam} -nf -ac {context}",
                 WorkingDirectory = Path.GetDirectoryName(cli),
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

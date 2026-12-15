@@ -21,6 +21,7 @@ namespace Panacea.GTM300
         internal double Progress => visible && active.video.length > 0 ? active.video.time / active.video.length : 0;
         public int Completed { get; private set; }
         public int Failed { get; private set; }
+        internal GTM300OfflineWhisperStt SpeechInput { get; set; }
         public int Superseded { get; private set; }
         public bool Busy => queue.Count != 0;
         public event Action<string> OnSign;
@@ -113,7 +114,11 @@ namespace Panacea.GTM300
             if (result == null || result.CancelSigns) { Clear(); return; }
             if (result.Motions.Length == 0) return; // A caption alone does not cancel a gesture.
 
-            if (Array.Exists(result.Motions, x => x.WordId == GTM300PtLexicon.StopId)) Clear();
+            if (Array.Exists(result.Motions, x => x.WordId == GTM300PtLexicon.StopId))
+            {
+                if (Busy) Debug.Log("[GTM300-SIGN] stop interrupted " + CurrentId);
+                Clear();
+            }
             var sentence = new Utterance { result = result };
             foreach (var cue in result.Motions)
             {
@@ -174,6 +179,11 @@ namespace Panacea.GTM300
             // up at the first one, before a visible backlog develops.
             float pace = sentence.items.Count == 3
                 ? Mathf.Lerp(1.12f, 1.28f, Mathf.InverseLerp(5.5f, 4, sentence.interval)) : 1;
+            // The next voice can already be in the microphone buffer before
+            // its caption arrives. Adjust only at a gesture boundary. A partial
+            // transcript never enqueues a sign or cancels one in progress.
+            if (sentence.items.Count > 1 && SpeechInput != null && SpeechInput.SpeechUnderway)
+                pace = Mathf.Max(pace, 1.24f);
             return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
         }
 

@@ -106,6 +106,7 @@ namespace Panacea.GTM300
             {
                 avatar.sizeDelta = new Vector2(864, 864);
                 player = avatar.GetComponent<GTM300SignVideoPlayer>() ?? avatar.gameObject.AddComponent<GTM300SignVideoPlayer>();
+                player.SpeechInput = GetComponent<GTM300OfflineWhisperStt>();
                 var glow = RectOf(avatar, "Edge light", 975, 890, 0, 0);
                 Pane(glow, 0, 2);
                 glow.SetAsFirstSibling();

@@ -18,6 +18,7 @@ namespace Panacea.GTM300.EditorTools
         [MenuItem("GTM300/8d. PT 수어 · 22개 발화 검증", false, 76)]
         public static void Validate()
         {
+            CheckVoiceGate();
             var pt = new GTM300PtLexicon(Application.streamingAssetsPath);
             int errors = 0;
             int ready = 0;
@@ -130,6 +131,31 @@ namespace Panacea.GTM300.EditorTools
             Debug.Log("[PT-DEVICE] routing=8/8 punctuation=OK");
             Debug.Log($"[PT] assets={ready}, multi={pairs}, errors={errors}");
             if (errors != 0) throw new InvalidDataException("PT 검증 실패 " + errors);
+        }
+
+        private static void CheckVoiceGate()
+        {
+            var gate = new GTM300VoiceGate();
+            gate.Reset(.015f);
+            for (int i = 0; i < 25; ++i)
+                if (gate.Observe(.0002f, .015f, out _)) throw new InvalidDataException("무음 감지 오류");
+            if (!gate.Calibrated || !gate.Observe(.006f, .015f, out _))
+                throw new InvalidDataException("작은 음성 감지 오류");
+            for (int i = 0; i < 20; i++) gate.Observe(i%2 == 0 ? .01f : .004f, .015f, out _);
+            for (int i = 0; i < 30; i++)
+                if (!gate.Observe(.005f, .015f, out _)) throw new InvalidDataException("발화 중 모음 누락");
+            gate.Reset(.015f);
+            if (gate.Calibrated || gate.Threshold != .015f) throw new InvalidDataException("입력 초기화 오류");
+            bool rejected = false;
+            for (int i = 0; i < 100; ++i)
+            {
+                bool active = gate.Observe(i%2 == 0 ? .019f : .021f, .015f, out bool steady);
+                rejected |= steady;
+                if (i >= 12 && active) throw new InvalidDataException("고정 배경음 감지 오류");
+            }
+            if (!rejected || !gate.Observe(.07f, .015f, out _))
+                throw new InvalidDataException("배경음 중 발화 누락");
+            Debug.Log("[PT-VOICE] quiet, reset, steady background and speech OK");
         }
 
         [MenuItem("GTM300/8e. PT Windows 빌드", false, 77)]

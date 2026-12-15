@@ -726,13 +726,14 @@ namespace Panacea.GTM300
 
         private static void InputMeter(GTM300OfflineWhisperStt engine)
         {
-            GUILayout.Label("사용 중인 입력    " + engine.ActiveMicrophone);
+            string mode = !engine.adaptToRoom ? "고정 감도" : engine.RoomLevelReady ? "자동 감도" : "주변 소리 확인 중";
+            GUILayout.Label(engine.ActiveMicrophone + "    " + mode);
             var bar = GUILayoutUtility.GetRect(1, 10, GUILayout.ExpandWidth(true));
             Color before = GUI.color;
             GUI.color = new Color(.15f,.22f,.32f);
             GUI.DrawTexture(bar, Texture2D.whiteTexture);
-            GUI.color = engine.InputLevel >= engine.voiceThreshold ? new Color(.35f,1f,.82f) : new Color(.50f,.64f,.75f);
-            float threshold = Mathf.Max(.001f, engine.voiceThreshold);
+            float threshold = Mathf.Max(.0001f, engine.DetectionThreshold);
+            GUI.color = engine.InputLevel >= threshold ? new Color(.35f,1f,.82f) : new Color(.50f,.64f,.75f);
             GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width*Mathf.Clamp01(engine.InputLevel/(threshold*4)), bar.height), Texture2D.whiteTexture);
             GUI.color = Color.white;
             GUI.DrawTexture(new Rect(bar.x+bar.width*.25f, bar.y, 2, bar.height), Texture2D.whiteTexture);
@@ -775,6 +776,10 @@ namespace Panacea.GTM300
             if (engine.IsRecording) GUILayout.Label("입력 변경은 마이크를 중지한 후 가능합니다. 흰 선을 넘으면 음성으로 감지합니다.");
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && !engine.IsRecording;
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(engine.adaptToRoom, "주변 소리에 맞춰 감지", 46)) engine.adaptToRoom = true;
+            if (ChoiceButton(!engine.adaptToRoom, "고정 감도", 46)) engine.adaptToRoom = false;
+            GUILayout.EndHorizontal();
             string auto = string.IsNullOrEmpty(speech.PreferredMicrophoneDevice)
                 ? speech.requireGlassesMicrophone ? "글라스 입력 연결 필요" : "Windows 기본 입력"
                 : speech.PreferredMicrophoneDevice;
