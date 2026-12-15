@@ -117,14 +117,24 @@ namespace Panacea.GTM300
                 keywordDictionary = Resources.Load<GTM300KeywordDictionary>(DictionaryResourcePath);
         }
 
+        private GTM300KeywordResult MatchPt(string text)
+        {
+            try { return pt?.Match(text); }
+            catch (RegexMatchTimeoutException) { Debug.LogWarning("[GTM300-SIGN] 매칭 시간 초과"); return null; }
+        }
+
+        // A draft may prepare a decoder, but never publish keywords or replace LastResult.
+        internal GTM300SignCue FirstCandidate(string text)
+        {
+            var match = MatchPt(text);
+            return match != null && !match.CancelSigns && match.Motions.Length > 0 ? match.Motions[0] : null;
+        }
+
         public void ReceiveSpeechResult(GTM300SpeechResult result)
         {
             if (result == null || string.IsNullOrWhiteSpace(result.Text)) return;
 
-            GTM300KeywordResult matched = null;
-            try { matched = pt?.Match(result.Text); }
-            catch (RegexMatchTimeoutException) { Debug.LogWarning("[GTM300-SIGN] 매칭 시간 초과"); }
-            LastResult = matched ?? Extract(GTM300TextUtil.Caption(result.Text), Mathf.Min(3, maxKeywordCount),
+            LastResult = MatchPt(result.Text) ?? Extract(GTM300TextUtil.Caption(result.Text), Mathf.Min(3, maxKeywordCount),
                                  ParseKeywordList(CombineDictionaryText(true)),
                                  ParseKeywordList(CombineDictionaryText(false)));
             OnKeywordsExtracted?.Invoke(LastResult);

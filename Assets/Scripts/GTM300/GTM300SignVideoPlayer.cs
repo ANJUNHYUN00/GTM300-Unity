@@ -24,6 +24,9 @@ namespace Panacea.GTM300
         internal int Resumes { get; private set; }
         internal int Reopens { get; private set; }
         internal int Primed { get; private set; }
+        internal int PreloadHits { get; private set; }
+        internal bool Preloaded => draft != null && draft.parked;
+        internal bool CanPreload => isActiveAndEnabled && next == null;
         internal int SpeechPaced { get; private set; }
         internal GTM300OfflineWhisperStt SpeechInput { get; set; }
         public int Superseded { get; private set; }
@@ -53,7 +56,7 @@ namespace Panacea.GTM300
         }
 
         private readonly List<Utterance> queue = new List<Utterance>(MaxUtterances);
-        private Slot a, b, active, next;
+        private Slot a, b, active, next, draft;
         private RawImage surface;
         private Material material;
         private Texture2D idle;
@@ -121,12 +124,16 @@ namespace Panacea.GTM300
         {
             if (!isActiveAndEnabled) return;
             if (result == null || result.CancelSigns) { Clear(); return; }
-            if (result.Motions.Length == 0) return; // A caption alone does not cancel a gesture.
+            if (result.Motions.Length == 0) { CancelPreload(); return; } // Keep committed gestures.
 
             if (Array.Exists(result.Motions, x => x.WordId == GTM300PtLexicon.StopId))
             {
-                if (Busy) Debug.Log($"[GTM300-SIGN] stop interrupted {CurrentId} progress={Progress:F2}");
-                Clear();
+                if (Busy)
+                {
+                    Debug.Log($"[GTM300-SIGN] stop interrupted {CurrentId} progress={Progress:F2}");
+                    Clear();
+                }
+                else lastSubmission = float.NegativeInfinity;
             }
             var sentence = new Utterance { result = result };
             foreach (var cue in result.Motions)
@@ -140,7 +147,7 @@ namespace Panacea.GTM300
                 }
                 sentence.items.Add(cue);
             }
-            if (sentence.items.Count == 0) return;
+            if (sentence.items.Count == 0) { CancelPreload(); return; }
             sentence.interval = sentence.received - lastSubmission;
             lastSubmission = sentence.received;
             if (queue.Count == MaxUtterances)
@@ -157,20 +164,56 @@ namespace Panacea.GTM300
             PrepareNext();
         }
 
+        // Borrow only an unused decoder. A draft has no utterance, cannot be
+        // presented and never competes with the next confirmed word.
+        internal void Preload(GTM300SignCue cue)
+        {
+            if (!CanPreload) return;
+            if (draft != null && draft.cue.WordId == cue?.WordId && !draft.failed && !draft.ended) return;
+            CancelPreload();
+            if (cue == null || !File.Exists(Path.Combine(Application.streamingAssetsPath, cue.Item.path))) return;
+            draft = active == a ? b : a;
+            Prepare(draft, cue, null);
+        }
+
+        internal void CancelPreload()
+        {
+            if (draft != null && draft.video != null) draft.video.Stop();
+            draft = null;
+        }
+
+        private static void Prepare(Slot slot, GTM300SignCue cue, Utterance sentence)
+        {
+            slot.utterance = sentence;
+            slot.cue = cue;
+            slot.failed = slot.ended = slot.warming = slot.parked = slot.retried = false;
+            slot.reopening = slot.reopened = false;
+            slot.lastFrame = -1;
+            slot.deadline = Time.realtimeSinceStartup + 6;
+            slot.video.url = Path.Combine(Application.streamingAssetsPath, cue.Item.path);
+            slot.video.Prepare();
+        }
+
         private void PrepareNext()
         {
             if (next != null) return;
             var sentence = queue.Find(q => q.prepared < q.items.Count);
             if (sentence == null) return;
+            var cue = sentence.items[sentence.prepared++];
+            if (draft != null && draft.cue.WordId == cue.WordId && !draft.failed && !draft.ended &&
+                Time.realtimeSinceStartup < draft.deadline)
+            {
+                // Reuse only the decoder. All offsets and labels come from the final text.
+                next = draft;
+                draft = null;
+                next.utterance = sentence;
+                next.cue = cue;
+                PreloadHits++;
+                return;
+            }
+            CancelPreload();
             next = active == a ? b : a;
-            next.utterance = sentence;
-            next.cue = sentence.items[sentence.prepared++];
-            next.failed = next.ended = next.warming = next.parked = next.retried = false;
-            next.reopening = next.reopened = false;
-            next.lastFrame = -1;
-            next.deadline = Time.realtimeSinceStartup + 6;
-            next.video.url = Path.Combine(Application.streamingAssetsPath, next.cue.Item.path);
-            next.video.Prepare();
+            Prepare(next, cue, sentence);
         }
 
         private void Retire(Slot slot)
@@ -193,33 +236,39 @@ namespace Panacea.GTM300
             // The next voice can already be in the microphone buffer before
             // its caption arrives. Adjust only at a gesture boundary. A partial
             // transcript never enqueues a sign or cancels one in progress.
-            if (sentence.items.Count > 1 && SpeechInput != null && SpeechInput.SpeechUnderway)
+            bool speaking = sentence.items.Count > 1 && SpeechInput != null && SpeechInput.SpeechUnderway;
+            if (speaking)
             {
                 SpeechPaced++;
                 pace = Mathf.Max(pace, 1.24f);
             }
+            // Three consecutive gestures can outlast a short spoken instruction.
+            // Reserve the higher ceiling for this overlap, never change speed mid-sign.
+            if (sentence.items.Count == 3 && (speaking || queue.Count > 1))
+                return Mathf.Min(2, signingSpeed * 1.34f);
             return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
         }
 
         // Prepare() opens the decoder, but its texture may still be empty. Decode
         // the first frame off screen while the preceding gesture is playing.
-        private void WarmNext()
+        private void Warm(Slot slot)
         {
-            if (next == null || next.failed || next.parked || !next.video.isPrepared) return;
-            var video = next.video;
-            if (!next.warming)
+            if (slot == null || slot.failed || slot.parked || !slot.video.isPrepared) return;
+            var video = slot.video;
+            if (!slot.warming)
             {
-                next.warming = true;
+                slot.warming = true;
                 // Keep the same clock rate when parking the next word of
                 // this utterance. Re-evaluate the pace at the actual handoff.
                 if (video.canSetPlaybackSpeed)
-                    video.playbackSpeed = next.utterance == active.utterance ? active.video.playbackSpeed : signingSpeed;
+                    video.playbackSpeed = active != null && slot.utterance == active.utterance
+                        ? active.video.playbackSpeed : signingSpeed;
                 video.Play();
                 return;
             }
             if (video.frame < 0 || video.texture == null) return;
             video.Pause();
-            next.parked = true;
+            slot.parked = true;
         }
 
         private void PresentFrame(float now)
@@ -309,8 +358,13 @@ namespace Panacea.GTM300
 
         private void Update()
         {
-            if (!Busy) return;
             float now = Time.realtimeSinceStartup;
+            if (draft != null)
+            {
+                if (draft.failed || draft.ended || now >= draft.deadline) CancelPreload();
+                else Warm(draft);
+            }
+            if (!Busy) return;
             if (active != null)
             {
                 if (!active.failed) PresentFrame(now);
@@ -335,7 +389,7 @@ namespace Panacea.GTM300
                 next = null;
                 Failed++;
             }
-            if (active != null) WarmNext();
+            if (active != null) Warm(next);
             else if (next != null && next.video.isPrepared)
             {
                 active = next;
@@ -373,6 +427,7 @@ namespace Panacea.GTM300
 
         public void Clear()
         {
+            CancelPreload();
             queue.Clear();
             lastSubmission = float.NegativeInfinity;
             ResetSurface();

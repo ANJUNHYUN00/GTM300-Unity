@@ -50,7 +50,7 @@ if ($Hum) { $options += ' -gtmPtHum' }
 if ($Samples) { $options += ' -gtmPtSamples "' + $dir.FullName + '"' }
 if ($Burst) { $options += ' -gtmPtBurst' }
 $process = Start-Process -FilePath $player -WindowStyle Hidden -PassThru -Wait -ArgumentList ($options + ' -logFile "' + $log + '"')
-$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-SIGNS|PT-SYNC|PT-DEVICE|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
+$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-SIGNS|PT-HIGHLIGHT|PT-SYNC|PT-DEVICE|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
 $result
 if ($Samples -and !($result -match 'PT-LAG\] externalSamples=True')) { throw 'Player did not confirm the external samples.' }
 if ($Rapid -and !($result -match 'PT-LAG\] gapMs=480 ')) { throw 'Player did not confirm rapid mode.' }

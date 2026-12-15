@@ -17,6 +17,7 @@ namespace Panacea.GTM300
         private GTM300KeywordResult lastResult;
         private bool stopped;
         internal bool KeywordsOnly;
+        internal System.Action FirstHighlight;
 
         internal IEnumerator Watch(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
         {
@@ -65,7 +66,7 @@ namespace Panacea.GTM300
                 bool ok = true;
                 if (cue != null && weight > 0)
                 {
-                    observed.Add(cue);
+                    if (observed.Add(cue) && cue == signs.CurrentResult.Motions[0]) FirstHighlight?.Invoke();
                     if (previous)
                     {
                         previousFrames++;

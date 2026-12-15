@@ -358,10 +358,13 @@ namespace Panacea.GTM300
             if (string.IsNullOrWhiteSpace(GTM300TextUtil.Caption(text))) return;
             StatusMessage = "말하는 중…";
             hud?.Display(text.Trim(), LastRecognizedText, true, false);
+            var player = hud?.Player;
+            if (player != null && player.CanPreload) player.Preload(keywordExtractor?.FirstCandidate(text));
         }
 
         public void RestoreFinal()
         {
+            hud?.Player?.CancelPreload();
             if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Waiting);
             else SetCaption(LastRecognizedText, CaptionVisualState.Final);
         }
@@ -373,6 +376,7 @@ namespace Panacea.GTM300
         /// <summary>로컬 Whisper 실행 오류를 자막과 Console에 표시합니다.</summary>
         public void ReportOfflineError(string message)
         {
+            hud?.Player?.CancelPreload();
             IsListening = offlineWhisper != null && offlineWhisper.IsRecording;
             StatusMessage = message;
             SetCaption(message, CaptionVisualState.Error);

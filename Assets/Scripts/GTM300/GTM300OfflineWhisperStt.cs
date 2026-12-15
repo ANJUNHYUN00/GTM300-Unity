@@ -360,7 +360,10 @@ namespace Panacea.GTM300
                 if (!tentativeShown)
                 {
                     completePhrase = GTM300PtLexicon.HasSentenceBoundary(worker.Result);
-                    if (enableLivePartialCaptions && !string.IsNullOrWhiteSpace(worker.Result))
+                    // Avoid matching a draft and opening a provisional video when
+                    // this very update will already publish the final transcript.
+                    bool confirming = completePhrase && (resumedAt >= 0 || total-last >= rate*ConfirmAfter);
+                    if (!confirming && enableLivePartialCaptions && !string.IsNullOrWhiteSpace(worker.Result))
                     {
                         speechCaption?.ReportOfflinePartial(worker.Result);
                         // A pause already produced a fresh caption. Avoid a duplicate

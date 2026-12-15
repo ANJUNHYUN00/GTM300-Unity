@@ -140,6 +140,11 @@ namespace Panacea.GTM300
                 yield return RecordPreview(speech, signs, folder);
                 yield break;
             }
+            if (Array.IndexOf(args, "-gtmPtPreload") >= 0)
+            {
+                yield return TestPreload(speech, signs);
+                yield break;
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtRecovery") >= 0)
             {
                 yield return CheckRecovery(speech, signs);
@@ -370,7 +375,12 @@ namespace Panacea.GTM300
             ok &= text.text == GTM300PtLexicon.Phrases[2] && !header.text.Contains("이전 수어");
 
             yield return WaitForCue("69");
+            speech.ReportOfflinePartial("플랭크 10초 남았어요");
+            float until = Time.realtimeSinceStartup + 1;
+            while (!signs.Preloaded && Time.realtimeSinceStartup < until) yield return null;
+            ok &= signs.CurrentId == "69" && signs.Preloaded;
             speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
+            ok &= signs.PreloadHits == 1;
             yield return Capture(Path.Combine(folder, "overlap.png"));
             ok &= text.text == GTM300PtLexicon.Phrases[3] && header.text == "이전 수어   조금 더";
             hud.SetMode(true);
@@ -484,6 +494,79 @@ namespace Panacea.GTM300
             bool ok = rendered && checkedViews == 1000 && pcViews == 750 && errors == 0;
             Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} desktop={pcViews} desktopMargin={pcMargin:F3} errors={errors}");
             Application.Quit(ok ? 0 : 8);
+        }
+
+        private IEnumerator TestPreload(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        {
+            var sync = new GTM300PtSyncCheck();
+            StartCoroutine(sync.Watch(speech, signs));
+            var extractor = speech.GetComponent<GTM300KoreanKeywordExtractor>();
+            var avatar = signs.transform.Find("PT Sign").GetComponent<UnityEngine.UI.RawImage>();
+            var rest = avatar.texture;
+            var seen = new List<string>();
+            void Record(string id) { if (id != null) seen.Add(id); }
+            signs.OnSign += Record;
+            bool ok = true;
+            IEnumerator Draft(string text)
+            {
+                int count = seen.Count;
+                var before = extractor.LastResult;
+                speech.ReportOfflinePartial(text);
+                float limit = Time.realtimeSinceStartup + 3;
+                do
+                {
+                    yield return null;
+                    ok &= !signs.Busy && signs.CurrentId == null && signs.SigningResult == null &&
+                        avatar.texture == rest && extractor.LastResult == before && seen.Count == count;
+                } while (!signs.Preloaded && Time.realtimeSinceStartup < limit);
+                ok &= signs.Preloaded;
+            }
+            IEnumerator Started(string id)
+            {
+                float limit = Time.realtimeSinceStartup + 4;
+                while (signs.Progress < .15 && Time.realtimeSinceStartup < limit) yield return null;
+                ok &= signs.CurrentId == id && signs.CurrentResult == extractor.LastResult &&
+                    signs.CurrentCue == extractor.LastResult.Motions[0];
+            }
+
+            speech.ReportOfflinePartial("플랭크 10초");
+            yield return new WaitForSecondsRealtime(.4f);
+            ok &= !signs.Preloaded && !signs.Busy && avatar.texture == rest;
+            yield return Draft("플랭크 10초 남았어요");
+            speech.PublishOfflineResult("지금 " + GTM300PtLexicon.Phrases[3]);
+            yield return Started("57");
+            ok &= signs.PreloadHits == 1 && signs.CurrentCue?.Start >= 3;
+            speech.ReportOfflinePartial("멈추세요");
+            yield return new WaitForSecondsRealtime(.2f);
+            ok &= signs.CurrentId == "57" && !signs.Preloaded;
+            speech.ResetCaption();
+
+            yield return Draft("좋아요");
+            speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
+            yield return Started("57");
+            ok &= signs.PreloadHits == 1;
+            speech.ResetCaption();
+            yield return Draft("앉아서");
+            speech.PublishOfflineResult("앉지 마세요");
+            yield return new WaitForSecondsRealtime(.3f);
+            ok &= !signs.Preloaded && !signs.Busy && extractor.LastResult.CancelSigns;
+            yield return Draft("좋아요");
+            speech.RestoreFinal();
+            ok &= !signs.Preloaded;
+            yield return Draft("좋아요");
+            speech.ResetCaption();
+            ok &= !signs.Preloaded;
+            yield return Draft("좋아요");
+            speech.ShowExample(13);
+            ok &= !signs.Preloaded && !signs.Busy;
+            yield return Draft("멈추세요");
+            speech.ShowExample(19);
+            yield return Started("75");
+            ok &= signs.PreloadHits == 2 && signs.Failed == 0 && string.Join(",", seen) == "57,57,75";
+            ok &= sync.Finish(3);
+            signs.OnSign -= Record;
+            Debug.Log($"[PT-PRELOAD] success={ok} hits={signs.PreloadHits} sequence={string.Join(",", seen)}");
+            Application.Quit(ok ? 0 : 16);
         }
 
         private IEnumerator TestQueue(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)

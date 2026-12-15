@@ -120,6 +120,14 @@ namespace Panacea.GTM300
             var observed = new List<string>();
             var firstFrames = new Dictionary<int, float>();
             var waits = new List<float>();
+            // A parked first frame may be entirely neutral. Also time the first
+            // rendered frame on which the avatar and its emphasis have weight.
+            var highlights = new List<float>();
+            sync.FirstHighlight = () =>
+            {
+                if (firstFrames.TryGetValue(observed.Count-1, out float received))
+                    highlights.Add(Time.realtimeSinceStartup-received);
+            };
             float lastFinal = 0, transition = -1, maxGap = 0;
             int matches = 0, extra = 0, errors = 0, characters = 0;
             float peakInput = 0;
@@ -191,8 +199,10 @@ namespace Panacea.GTM300
             bool played = !signs.Busy && signs.Failed == 0 && signs.Superseded == 0 &&
                 signs.Completed == expected.Count && observed.SequenceEqual(expected) && waits.Count == firstFrames.Count;
             played &= sync.Finish(expected.Count);
+            played &= highlights.Count == firstFrames.Count;
+            Debug.Log($"[PT-HIGHLIGHT] count={highlights.Count} mean={highlights.DefaultIfEmpty().Average():F3} max={highlights.DefaultIfEmpty().Max():F3}");
             if (gapFrames == 7680 && signs.SpeechPaced == 0) played = false;
-            Debug.Log($"[PT-SIGNS] speechPaced={signs.SpeechPaced} primed={signs.Primed}");
+            Debug.Log($"[PT-SIGNS] speechPaced={signs.SpeechPaced} primed={signs.Primed} preloadHits={signs.PreloadHits}");
             Debug.Log($"[PT-SIGNS] success={played} selected={expected.Count} started={observed.Count} completed={signs.Completed} " +
                       $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
                       $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +
