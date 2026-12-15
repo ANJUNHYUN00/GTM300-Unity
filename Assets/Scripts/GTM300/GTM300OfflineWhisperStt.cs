@@ -47,7 +47,7 @@ namespace Panacea.GTM300
         // Scope the ambiguous equipment word to the scripted exercise. Never
         // replace a decoded foot instruction or infer a sign from the demo order.
         private const string GeneralTerms = "헬스 PT. 바벨, 플랭크, 무게, 핀, 자세, 발뒤꿈치, 무릎, 팔꿈치, 날개뼈, 어깨, 으쓱, 호흡, 무리.";
-        private const string StudyTerms = "PT 운동. 바벨, 바를, 플랭크, 세트, 무게, 의자, 핀, 핀을 꽂다, 무리하지, 호흡, 일직선.";
+        private const string StudyTerms = "PT 운동. 바벨, 바를, 플랭크, 세트, 무게, 의자, 한 칸, 핀, 핀을 꽂다, 무리, 무리하지, 호흡, 엉덩이, 일직선, 어지러우세요, 올라올.";
         internal bool StudyVocabulary { get; set; }
         internal bool CanChangeVocabulary => !HasPendingAudio && (!IsRecording || (automaticListening && first < 0));
         public bool IsReady => File.Exists(CliPath) && File.Exists(ModelPath) &&

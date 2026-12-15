@@ -12,6 +12,9 @@ namespace Panacea.GTM300
     {
         private const int MaxUtterances = 3; // current + two waiting
         [Range(0.75f, 2f)] public float signingSpeed = 1.45f;
+        internal enum Tempo { Adaptive, Steady, Slow }
+        internal Tempo Pace { get; set; }
+        internal float CurrentSpeed => visible ? active.video.playbackSpeed : 0;
         public GTM300SignCue CurrentCue => visible ? active.cue : null;
         public string CurrentId => CurrentCue?.WordId;
         public GTM300KeywordResult CurrentResult => visible ? active.utterance.result : null;
@@ -225,6 +228,10 @@ namespace Panacea.GTM300
 
         private float Speed(Utterance sentence, float now)
         {
+            // A reader who chose a fixed pace should never have to chase the
+            // backlog. Sample the choice only at the start of a new sign.
+            if (Pace == Tempo.Steady) return signingSpeed;
+            if (Pace == Tempo.Slow) return signingSpeed * .8f;
             // Change tempo only at neutral boundaries. Give longer, queued phrases
             // a head start, then recover the normal pace on the next fresh phrase.
             float delay = Mathf.Max(0, now - sentence.received - sentence.finished * 1.5f);

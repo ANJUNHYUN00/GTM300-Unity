@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using UnityEngine;
 
@@ -74,10 +75,14 @@ namespace Panacea.GTM300
                 if (string.CompareOrdinal(text, text.Length-2, phrase, phrase.Length-2, 2) != 0) continue;
                 if (string.CompareOrdinal(text, 0, phrase, 0, 2) != 0)
                 {
-                    // One misheard initial syllable must not join all following
-                    // instructions. Require an exact remainder in this case.
+                    // A false start or a missed boundary must not absorb the next
+                    // complete instruction. Only consider an exact tail here.
+                    if (text.EndsWith(phrase, StringComparison.Ordinal)) return true;
                     if (text.Length == phrase.Length && (text[0] == phrase[0] || text[1] == phrase[1]) &&
                         string.CompareOrdinal(text, 2, phrase, 2, text.Length-2) == 0) return true;
+                    if (phrase.Length >= 15 && Math.Abs(text.Length-phrase.Length) <= 2 &&
+                        string.CompareOrdinal(text, text.Length-6, phrase, phrase.Length-6, 6) == 0 &&
+                        Distance(text, phrase) <= 2) return true;
                     continue;
                 }
                 // A recognition error before the final syllables need not join two
@@ -88,6 +93,26 @@ namespace Panacea.GTM300
                 if (matched >= 2 || (matched >= 1 && text.Length >= phrase.Length)) return true;
             }
             return false;
+        }
+
+        internal static string Compact(string text) =>
+            new string(text.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+
+        internal static int Distance(string a, string b)
+        {
+            var row = Enumerable.Range(0, b.Length + 1).ToArray();
+            for (int i = 1; i <= a.Length; i++)
+            {
+                int previous = row[0];
+                row[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int old = row[j];
+                    row[j] = Math.Min(Math.Min(row[j-1], old)+1, previous+(a[i-1] == b[j-1] ? 0 : 1));
+                    previous = old;
+                }
+            }
+            return row[b.Length];
         }
 
         public GTM300PtLexicon(string root)

@@ -16,6 +16,7 @@ namespace Panacea.GTM300
         {
             internal int number, errors, characters, completed;
             internal bool study, selected, played, skipped;
+            internal GTM300SignVideoPlayer.Tempo tempo;
             internal float captionMs = -1, firstMs = -1;
             internal bool Exact => !skipped && errors == 0;
         }
@@ -165,10 +166,11 @@ namespace Panacea.GTM300
             Heard = GTM300TextUtil.Caption(text);
             spoken = extractor.LastResult;
             var expected = vocabulary.Match(Target);
-            string target = GTM300PtLatency.Compact(Target);
+            string target = GTM300PtLexicon.Compact(Target);
             Current = new Trial {
                 number = Number, study = Mic.StudyVocabulary, characters = target.Length,
-                errors = GTM300PtLatency.Distance(target, GTM300PtLatency.Compact(Heard)),
+                tempo = player.Pace,
+                errors = GTM300PtLexicon.Distance(target, GTM300PtLexicon.Compact(Heard)),
                 captionMs = (captionAt-ended)*1000,
                 selected = spoken != null && spoken.SourceText == Heard && expected != null &&
                     expected.Motions.Select(c => c.WordId).SequenceEqual(spoken.Motions.Select(c => c.WordId))
@@ -245,9 +247,9 @@ namespace Panacea.GTM300
                 var path = Path.Combine(dir, "PT-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".csv");
                 using (var file = new StreamWriter(new FileStream(path, FileMode.CreateNew), new UTF8Encoding(true)))
                 {
-                    file.WriteLine("phrase,study,skipped,characters,errors,sign_match,playback_match,completed,end_to_caption_ms,caption_to_sign_ms");
+                    file.WriteLine("phrase,study,skipped,characters,errors,sign_match,playback_match,completed,end_to_caption_ms,caption_to_sign_ms,sign_tempo");
                     foreach (var t in Results)
-                        file.WriteLine($"{t.number},{t.study},{t.skipped},{t.characters},{t.errors},{t.selected},{t.played},{t.completed},{Ms(t.captionMs)},{Ms(t.firstMs)}");
+                        file.WriteLine($"{t.number},{t.study},{t.skipped},{t.characters},{t.errors},{t.selected},{t.played},{t.completed},{Ms(t.captionMs)},{Ms(t.firstMs)},{(t.skipped ? "" : t.tempo.ToString())}");
                 }
                 SavedPath = path;
                 Notice = "결과 저장 완료";

@@ -119,7 +119,10 @@ namespace Panacea.GTM300
             if (captionText != null)
             {
                 hud = gameObject.AddComponent<GTM300GlassHud>();
-                hud.Build(captionText, GameObject.Find("PhotoAvatar")?.GetComponent<RectTransform>(), offlineWhisper);
+                // A saved caption-only layout can start with an inactive avatar.
+                var avatar = GetComponent<GTM300RuntimeTuner>()?.avatarObject as RectTransform;
+                if (avatar == null) avatar = GameObject.Find("PhotoAvatar")?.GetComponent<RectTransform>();
+                hud.Build(captionText, avatar, offlineWhisper);
             }
             FindPreferredMicrophone();
 

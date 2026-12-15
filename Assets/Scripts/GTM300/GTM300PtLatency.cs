@@ -33,6 +33,16 @@ namespace Panacea.GTM300
             var ends = new List<float>();
             int[] order = GTM300PtLexicon.DemoOrder;
             var args = Environment.GetCommandLineArgs();
+            // Repeated speech goes through one decoder session and one playback
+            // queue. Keep the normal inter-phrase gap even between repetitions.
+            int cycleOption = Array.IndexOf(args, "-gtmPtCycles");
+            int cycles = 1;
+            if (cycleOption >= 0 && (cycleOption+1 >= args.Length ||
+                !int.TryParse(args[cycleOption+1], out cycles) || cycles < 1 || cycles > 10 ||
+                Array.IndexOf(args, "-gtmPtField") >= 0))
+            { Debug.LogError("[PT-LAG] Expected 1-10 latency test cycles"); Application.Quit(4); yield break; }
+            int phrasesPerCycle = order.Length;
+            if (cycles > 1) order = Enumerable.Repeat(order, cycles).SelectMany(group => group).ToArray();
             Debug.Log($"[PT-LAG] study={engine.StudyVocabulary}");
             int sourceIndex = Array.IndexOf(args, "-gtmPtSamples");
             if (sourceIndex >= 0)
@@ -145,13 +155,18 @@ namespace Panacea.GTM300
                 var ids = Ids(text);
                 string reference = GTM300PtLexicon.Phrases[order[i]-1];
                 if (ids.SequenceEqual(Ids(reference))) matches++;
-                var target = Compact(reference);
+                var target = GTM300PtLexicon.Compact(reference);
                 characters += target.Length;
-                int differences = Distance(target, Compact(text));
+                int differences = GTM300PtLexicon.Distance(target, GTM300PtLexicon.Compact(text));
                 errors += differences;
                 if (ids.Length > 0) firstFrames.Add(expected.Count, lastFinal);
                 expected.AddRange(ids);
                 Debug.Log($"[PT-LAG] #{order[i]} lag={lag:F3} signs={string.Join(",",ids)} errors={differences}");
+                if (cycles > 1 && latency.Count % phrasesPerCycle == 0)
+                {
+                    var batch = latency.Skip(latency.Count-phrasesPerCycle);
+                    Debug.Log($"[PT-CYCLE] round={latency.Count/phrasesPerCycle} mean={batch.Average():F3} max={batch.Max():F3} elapsed={lastFinal-started:F1}");
+                }
             }
             void OnSign(string id)
             {
@@ -212,7 +227,7 @@ namespace Panacea.GTM300
             Debug.Log($"[PT-DEVICE] meter={meterOk} peakRms={peakInput:F3}");
             if (latency.Count == order.Length && extra == 0)
                 Debug.Log($"[PT-LAG] characterErrors={errors}/{characters}");
-            int required = engine.StudyVocabulary ? order.Length : 9;
+            int required = engine.StudyVocabulary ? order.Length : order.Length-cycles;
             bool ok = meterOk && latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= required;
             Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} burst={burst} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
                       $"mean={latency.DefaultIfEmpty().Average():F3} max={latency.DefaultIfEmpty().Max():F3}");
@@ -362,24 +377,5 @@ namespace Panacea.GTM300
             return written && !engine.IsRecording && !engine.HasPendingAudio;
         }
 
-        internal static string Compact(string text) =>
-            new string(text.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
-
-        internal static int Distance(string a, string b)
-        {
-            var row = Enumerable.Range(0, b.Length + 1).ToArray();
-            for (int i = 1; i <= a.Length; i++)
-            {
-                int previous = row[0];
-                row[0] = i;
-                for (int j = 1; j <= b.Length; j++)
-                {
-                    int old = row[j];
-                    row[j] = Math.Min(Math.Min(row[j-1], old)+1, previous+(a[i-1] == b[j-1] ? 0 : 1));
-                    previous = old;
-                }
-            }
-            return row[b.Length];
-        }
     }
 }

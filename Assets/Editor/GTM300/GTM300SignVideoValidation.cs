@@ -20,6 +20,10 @@ namespace Panacea.GTM300.EditorTools
         {
             CheckVoiceGate();
             if (!GTM300PtLexicon.HasSentenceBoundary("멈췄세요. 바를 내려놓으세요.") ||
+                !GTM300PtLexicon.HasSentenceBoundary("다시 한번. 플랭크 10초 남았어요. 버티세요!") ||
+                !GTM300PtLexicon.HasSentenceBoundary("엄당이가 너무 올라갔어요. 몸을 일직선으로 만드세요.") ||
+                GTM300PtLexicon.HasSentenceBoundary("엄당이가 너무 올라갔어요.") ||
+                GTM300PtLexicon.HasSentenceBoundary("팔을 천천히 굽힌 다음 양쪽 손을 일직선으로 만드세요.") ||
                 GTM300PtLexicon.HasSentenceBoundary("멈췄세요.") ||
                 GTM300PtLexicon.HasSentenceBoundary("멈췄세요. 발을 내려놓으세요."))
                 throw new Exception("PT onset error boundary");

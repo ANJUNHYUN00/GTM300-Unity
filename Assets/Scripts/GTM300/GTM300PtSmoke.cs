@@ -145,6 +145,11 @@ namespace Panacea.GTM300
                 yield return TestPreload(speech, signs);
                 yield break;
             }
+            if (Array.IndexOf(args, "-gtmPtTempo") >= 0)
+            {
+                yield return TestTempo(tuner, speech, signs);
+                yield break;
+            }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtRecovery") >= 0)
             {
                 yield return CheckRecovery(speech, signs);
@@ -494,6 +499,52 @@ namespace Panacea.GTM300
             bool ok = rendered && checkedViews == 1000 && pcViews == 750 && errors == 0;
             Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} desktop={pcViews} desktopMargin={pcMargin:F3} errors={errors}");
             Application.Quit(ok ? 0 : 8);
+        }
+
+        private IEnumerator TestTempo(GTM300RuntimeTuner tuner, GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        {
+            var sync = new GTM300PtSyncCheck();
+            StartCoroutine(sync.Watch(speech, signs));
+            var seen = new List<string>();
+            void Record(string id) { if (id != null) seen.Add(id); }
+            signs.OnSign += Record;
+            bool ok = signs.Pace == GTM300SignVideoPlayer.Tempo.Adaptive;
+            IEnumerator CheckCue(string id, float speed)
+            {
+                float limit = Time.realtimeSinceStartup + 8;
+                while ((signs.CurrentId != id || signs.Progress < .15) && Time.realtimeSinceStartup < limit)
+                    yield return null;
+                ok &= signs.CurrentId == id && Mathf.Abs(signs.CurrentSpeed-speed) < .01f;
+            }
+
+            tuner.SetSignTempo(GTM300SignVideoPlayer.Tempo.Slow);
+            var json = JsonUtility.ToJson(tuner.CurrentLayout());
+            tuner.ResetToDefault();
+            ok &= signs.Pace == GTM300SignVideoPlayer.Tempo.Adaptive;
+            tuner.RestoreLayout(JsonUtility.FromJson<GTM300RuntimeTuner.SavedLayout>(json));
+            ok &= signs.Pace == GTM300SignVideoPlayer.Tempo.Slow;
+            speech.ShowExample(3);
+            float slow = signs.signingSpeed*.8f;
+            yield return CheckCue("67", slow);
+            speech.ShowExample(4); // even with a pending phrase, fixed rates must be respected
+            tuner.SetSignTempo(GTM300SignVideoPlayer.Tempo.Steady);
+            yield return new WaitForSecondsRealtime(.15f);
+            ok &= signs.CurrentId == "67" && Mathf.Abs(signs.CurrentSpeed-slow) < .01f;
+            yield return CheckCue("55", signs.signingSpeed);
+            tuner.SetSignTempo(GTM300SignVideoPlayer.Tempo.Slow);
+            yield return CheckCue("69", slow);
+            yield return CheckCue("57", slow);
+            yield return CheckCue("46", slow);
+            float until = Time.realtimeSinceStartup + 7;
+            while (signs.Busy && Time.realtimeSinceStartup < until) yield return null;
+            signs.OnSign -= Record;
+            ok &= !signs.Busy && signs.Completed == 5 && signs.Failed == 0 && signs.Superseded == 0 &&
+                string.Join(",",seen) == "67,55,69,57,46";
+            tuner.RestoreLayout(JsonUtility.FromJson<GTM300RuntimeTuner.SavedLayout>("{\"version\":4}"));
+            ok &= signs.Pace == GTM300SignVideoPlayer.Tempo.Adaptive;
+            ok &= sync.Finish(5,true);
+            Debug.Log($"[PT-TEMPO] success={ok} sequence={string.Join(",",seen)}");
+            Application.Quit(ok ? 0 : 17);
         }
 
         private IEnumerator TestPreload(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)

@@ -81,6 +81,7 @@ namespace Panacea.GTM300
         private bool showDevices;
         private GTM300ImuSceneController output;
         private GTM300PtFieldCheck fieldCheck;
+        private GTM300SignVideoPlayer.Tempo signTempo;
         private const int WindowId = 30071;
 
         public static string SavePath => Path.Combine(Application.persistentDataPath, "gtm300_layout.json");
@@ -93,6 +94,7 @@ namespace Panacea.GTM300
             public float ax, ay, az, aScale;
             public float cx, cy, cz, cScale;
             public int eyeMode, componentMode, captionMode;
+            public int signTempo;
             public int avatarHorizontalLevel, avatarVerticalLevel, avatarSizeLevel;
             public int captionHorizontalLevel, captionVerticalLevel, captionSizeLevel;
         }
@@ -118,6 +120,7 @@ namespace Panacea.GTM300
             Load();
             Apply();
             EnsureVoicePipeline();
+            SetSignTempo(signTempo);
             fieldCheck = gameObject.AddComponent<GTM300PtFieldCheck>();
 
             Debug.Log($"[GTM300-TUNER] 시작. 저장 위치: {SavePath}");
@@ -486,14 +489,15 @@ namespace Panacea.GTM300
         // =====================================================================
         //  저장 / 불러오기
         // =====================================================================
-        public void Save()
+        internal SavedLayout CurrentLayout()
         {
-            var s = new SavedLayout
+            return new SavedLayout
             {
                 version = 4,
                 ax = avatarPos.x,  ay = avatarPos.y,  az = avatarPos.z,  aScale = avatarScale,
                 cx = captionPos.x, cy = captionPos.y, cz = captionPos.z, cScale = captionScale,
                 eyeMode = (int)eyeMode, componentMode = (int)componentMode, captionMode = (int)captionMode,
+                signTempo = (int)signTempo,
                 avatarHorizontalLevel = avatarHorizontalLevel,
                 avatarVerticalLevel = avatarVerticalLevel,
                 avatarSizeLevel = avatarSizeLevel,
@@ -501,10 +505,13 @@ namespace Panacea.GTM300
                 captionVerticalLevel = captionVerticalLevel,
                 captionSizeLevel = captionSizeLevel,
             };
+        }
 
+        public void Save()
+        {
             try
             {
-                File.WriteAllText(SavePath, JsonUtility.ToJson(s, true));
+                File.WriteAllText(SavePath, JsonUtility.ToJson(CurrentLayout(), true));
                 message = "저장 완료";
                 Debug.Log($"[GTM300-TUNER] 저장 완료 → {SavePath}");
             }
@@ -527,6 +534,7 @@ namespace Panacea.GTM300
         /// <summary>기본값으로 되돌리고 즉시 반영합니다.</summary>
         public void ResetToDefault()
         {
+            SetSignTempo(GTM300SignVideoPlayer.Tempo.Adaptive);
             avatarPos    = defaultAvatarPosition;
             captionPos   = defaultCaptionPosition;
             avatarScale  = defaultAvatarScale;
@@ -554,9 +562,10 @@ namespace Panacea.GTM300
             catch { return null; }
         }
 
-        private void Load()
+        private void Load() => RestoreLayout(ReadSaved());
+
+        internal void RestoreLayout(SavedLayout s)
         {
-            var s = ReadSaved();
             if (s == null) { Debug.Log("[GTM300-TUNER] 저장된 값 없음 → 기본값 사용"); return; }
 
             // 1~2 버전은 왼쪽 하단을 원점으로 사용했습니다.
@@ -570,6 +579,9 @@ namespace Panacea.GTM300
             eyeMode       = (GTM300EyeMode)Mathf.Clamp(s.eyeMode, 0, 2);
             componentMode = (ComponentMode)Mathf.Clamp(s.componentMode, 0, 2);
             captionMode   = (CaptionMode)Mathf.Clamp(s.captionMode, 0, 1);
+            // Layouts written before tempo controls omit this field (zero = adaptive).
+            SetSignTempo(s.signTempo >= 0 && s.signTempo <= (int)GTM300SignVideoPlayer.Tempo.Slow
+                ? (GTM300SignVideoPlayer.Tempo)s.signTempo : GTM300SignVideoPlayer.Tempo.Adaptive);
             eyeApplied = false;
 
             if (s.version >= 2)
@@ -631,6 +643,13 @@ namespace Panacea.GTM300
             skin.window.padding = new RectOffset(28, 28, 54, 28);
         }
 
+        internal void SetSignTempo(GTM300SignVideoPlayer.Tempo tempo)
+        {
+            signTempo = tempo;
+            var player = GetComponent<GTM300GlassHud>()?.Player;
+            if (player != null) player.Pace = tempo;
+        }
+
         private void DrawWindow(int id)
         {
             bool changed = false;
@@ -683,6 +702,20 @@ namespace Panacea.GTM300
                 GUILayout.Space(14);
             }
 
+            GUILayout.Label("수어 재생 속도", SectionStyle());
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Adaptive, "자동 조절", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Adaptive);
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Steady, "일정하게", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Steady);
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Slow, "천천히", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Slow);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(signTempo == GTM300SignVideoPlayer.Tempo.Adaptive
+                ? "다음 동작부터 말하는 속도에 맞춥니다."
+                : "다음 동작부터 선택한 속도를 유지합니다. 연속 발화에서는 수어가 늦어질 수 있어요.",
+                new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+            GUILayout.Space(14);
             GUILayout.Label("무엇을 표시할까요?", SectionStyle());
             GUILayout.BeginHorizontal();
             if (ChoiceButton(componentMode == ComponentMode.AvatarAndCaption, "아바타 + 자막", 58))
