@@ -1,5 +1,5 @@
 # Replay Korean synthetic PT samples through the Windows player without opening a microphone.
-param([string]$Build = 'Build/GTM300_PT', [switch]$Fast)
+param([string]$Build = 'Build/GTM300_PT', [switch]$Fast, [switch]$Burst)
 $ErrorActionPreference = 'Stop'
 $player = (Resolve-Path -LiteralPath (Join-Path $Build 'GTM300_PT.exe')).Path
 $checks = Join-Path (Split-Path $player -Parent) 'PTChecks'
@@ -28,9 +28,11 @@ try {
 $log = Join-Path $checks ('latency-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff') + '.log')
 $options = '-gtmPtSmoke -gtmPtLatency -screen-fullscreen 0 -screen-width 1440 -screen-height 810'
 if ($Fast) { $options += ' -gtmPtFast' }
+if ($Burst) { $options += ' -gtmPtBurst' }
 $process = Start-Process -FilePath $player -WindowStyle Hidden -PassThru -Wait -ArgumentList ($options + ' -logFile "' + $log + '"')
-$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-SIGNS|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
+$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-SIGNS|PT-SYNC|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
 $result
-if ($process.ExitCode -ne 0 -or !($result -match 'PT-LAG\] .*success=True') -or !($result -match 'PT-SIGNS\] success=True') -or !($result -match 'WORKER\] ready') -or $result -match 'fallback') {
+if ($process.ExitCode -ne 0 -or !($result -match 'PT-LAG\] .*success=True') -or !($result -match 'PT-SIGNS\] success=True') -or
+    !($result -match 'PT-SYNC\] success=True') -or !($result -match 'WORKER\] ready') -or $result -match 'fallback') {
     throw "Check the STT results in $log"
 }

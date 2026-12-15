@@ -9,6 +9,24 @@ using UnityEngine;
 
 namespace Panacea.GTM300
 {
+    // Per-utterance offsets belong to the original transcript, never the shared manifest.
+    public sealed class GTM300SignCue
+    {
+        public GTM300SignManifestItem Item { get; }
+        public string WordId => Item.wordId;
+        public int KeywordIndex { get; }
+        public int Start { get; }
+        public int Length { get; }
+
+        internal GTM300SignCue(GTM300SignManifestItem item, int keywordIndex, int start, int length)
+        {
+            Item = item;
+            KeywordIndex = keywordIndex;
+            Start = start;
+            Length = length;
+        }
+    }
+
     [Serializable]
     public sealed class GTM300KeywordResult
     {
@@ -16,14 +34,14 @@ namespace Panacea.GTM300
         public string[] Keywords { get; private set; }
         public string DisplayText => string.Join(" · ", Keywords);
 
-        public GTM300SignManifestItem[] Motions { get; }
+        public GTM300SignCue[] Motions { get; }
         public bool CancelSigns { get; }
         public GTM300KeywordResult(string sourceText, List<string> keywords,
-            GTM300SignManifestItem[] motions = null, bool cancelSigns = false)
+            GTM300SignCue[] motions = null, bool cancelSigns = false)
         {
             SourceText = sourceText ?? "";
             Keywords = keywords.ToArray();
-            Motions = motions ?? Array.Empty<GTM300SignManifestItem>();
+            Motions = motions ?? Array.Empty<GTM300SignCue>();
             CancelSigns = cancelSigns;
         }
     }

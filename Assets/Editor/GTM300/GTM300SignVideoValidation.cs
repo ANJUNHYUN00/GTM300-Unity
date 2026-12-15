@@ -39,7 +39,7 @@ namespace Panacea.GTM300.EditorTools
             void Check(string phrase, string expected, bool study)
             {
                 var r = pt.Match(phrase);
-                string ids = r == null ? "" : string.Join(" ", r.Motions.Select(m => m.wordId));
+                string ids = r == null ? "" : string.Join(" ", r.Motions.Select(m => m.WordId));
                 Debug.Log($"[PT] {phrase} => {r?.DisplayText} [{ids}]");
                 if (ids != expected || (study && (r == null || r.Keywords.Length < 2 || r.Keywords.Length > 3)))
                 {
@@ -47,6 +47,22 @@ namespace Panacea.GTM300.EditorTools
                     errors++;
                 }
                 if (study && r?.Motions.Length >= 2) pairs++;
+                if (r == null) return;
+                foreach (var cue in r.Motions)
+                {
+                    if (cue.KeywordIndex < r.Keywords.Length && r.Keywords[cue.KeywordIndex] == cue.Item.label &&
+                        cue.Length > 0 && cue.Start >= 0 && cue.Start + cue.Length <= phrase.Length) continue;
+                    errors++;
+                    Debug.LogError($"[PT] 자막 강조 위치 오류 {phrase} {cue.WordId}");
+                }
+            }
+            void CheckSpans(string phrase, string expected)
+            {
+                var r = pt.Match(phrase);
+                string words = r == null ? "" : string.Join("|", r.Motions.Select(c => phrase.Substring(c.Start, c.Length)));
+                if (words == expected) return;
+                Debug.LogError($"[PT] 강조 원문 불일치 [{words}] expected [{expected}]");
+                errors++;
             }
             for (int i = 0; i < Expected.Length; i++) Check(GTM300PtLexicon.Phrases[i], Expected[i], true);
             foreach (var n in GTM300PtLexicon.DemoOrder)
@@ -83,6 +99,13 @@ namespace Panacea.GTM300.EditorTools
             Check("천천히 천천히 앉으세요", "70 47", false);
             Check("어디가아프세요?무리하지마세요", "87 73q 74", false);
             Check("무게를 오 킬로 추가할게요", "60 63 61", false);
+            CheckSpans(GTM300PtLexicon.Phrases[2], "좋아요|5개 남았어요|조금만 더");
+            CheckSpans(GTM300PtLexicon.Phrases[6], "몸을|일직선으로");
+            CheckSpans(GTM300PtLexicon.Phrases[9], "무게를|올릴게요|5kg");
+            CheckSpans("좋습니다, 다섯 개  남았어요. 좀 더!", "좋습니다|다섯 개  남았어요|좀 더");
+            CheckSpans("어디가아프세요?무리하지마세요", "어디가|아프세요|무리하지마세요");
+            CheckSpans("어디가 아프세요? 물이 하지 마세요", "어디가|아프세요|물이 하지 마세요");
+            CheckSpans("앉지 마세요", "");
             Debug.Log($"[PT] assets={ready}, multi={pairs}, errors={errors}");
             if (errors != 0) throw new InvalidDataException("PT 검증 실패 " + errors);
         }

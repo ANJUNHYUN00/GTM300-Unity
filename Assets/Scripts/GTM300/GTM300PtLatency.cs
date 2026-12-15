@@ -21,6 +21,7 @@ namespace Panacea.GTM300
             var ends = new List<float>();
             int[] order = GTM300PtLexicon.DemoOrder;
             bool fast = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtFast") >= 0;
+            bool burst = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtBurst") >= 0;
             int gapFrames = fast ? 9600 : 17920;
             int lastEnd = -1;
             samples.AddRange(new float[Hz/2]);
@@ -60,6 +61,8 @@ namespace Panacea.GTM300
             Debug.Log($"[PT-LAG] checkedGaps={ends.Count-1} gapFrames={gapFrames} totalFrames={samples.Count}");
             var stream = AudioClip.Create("PT replay", samples.Count, 1, Hz, false);
             if (!stream.SetData(samples.ToArray(),0)) { Application.Quit(4); yield break; }
+            var sync = new GTM300PtSyncCheck();
+            speech.StartCoroutine(sync.Watch(speech, signs));
             engine.BeginReplay(stream);
             var latency = new List<float>();
             var expected = new List<string>();
@@ -69,7 +72,7 @@ namespace Panacea.GTM300
             float lastFinal = 0, transition = -1, maxGap = 0;
             int matches = 0, extra = 0;
             float started = Time.realtimeSinceStartup;
-            string[] Ids(string text) => vocabulary.Match(text)?.Motions.Select(x => x.wordId).ToArray()
+            string[] Ids(string text) => vocabulary.Match(text)?.Motions.Select(x => x.WordId).ToArray()
                                          ?? Array.Empty<string>();
             void OnFinal(string text)
             {
@@ -105,11 +108,22 @@ namespace Panacea.GTM300
             signs.OnSign += OnSign;
             while (Time.realtimeSinceStartup-started < stream.length)
             {
+                // Simulate a capture backlog spanning internal pauses AND the start
+                // of sentence two. The same samples reach the normal ring reader.
+                if (burst && Time.realtimeSinceStartup-started < ends[0] + gapFrames/(float)Hz + .2f)
+                {
+                    yield return null;
+                    continue;
+                }
                 engine.FeedReplay(Math.Min(stream.samples,(int)((Time.realtimeSinceStartup-started)*Hz)));
                 yield return null;
             }
             engine.FeedReplay(stream.samples);
-            while (engine.HasPendingAudio && Time.realtimeSinceStartup-started < stream.length+12) yield return null;
+            while (engine.HasPendingAudio && Time.realtimeSinceStartup-started < stream.length+12)
+            {
+                yield return null;
+                engine.FeedReplay(stream.samples);
+            }
             speech.OnFinalResult -= OnFinal;
             engine.EndCapture();
             float deadline = Time.realtimeSinceStartup + 25;
@@ -117,12 +131,13 @@ namespace Panacea.GTM300
             signs.OnSign -= OnSign;
             bool played = !signs.Busy && signs.Failed == 0 && signs.Superseded == 0 &&
                 signs.Completed == expected.Count && observed.SequenceEqual(expected) && waits.Count == firstFrames.Count;
+            played &= sync.Finish(expected.Count);
             Debug.Log($"[PT-SIGNS] success={played} selected={expected.Count} started={observed.Count} completed={signs.Completed} " +
                       $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
                       $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +
                       $"drain={Time.realtimeSinceStartup-lastFinal:F3} sequence={string.Join(",",observed)}");
             bool ok = latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= 9;
-            Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
+            Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} burst={burst} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
                       $"mean={latency.DefaultIfEmpty().Average():F3} max={latency.DefaultIfEmpty().Max():F3}");
             Application.Quit(ok && played ? 0 : 5);
         }

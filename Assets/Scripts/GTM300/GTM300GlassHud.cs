@@ -15,12 +15,15 @@ namespace Panacea.GTM300
         private readonly float[] widths = new float[3];
         private static readonly Color Mint = new Color(.61f, .985f, .96f);
         private static readonly Color Ink = new Color(.035f,.13f,.18f);
+        private static readonly Color History = new Color(.76f,.84f,.91f);
         private Text body, context;
+        private GTM300CaptionHighlight highlight;
         private RectTransform row, signal;
         private Shader glass;
         private GTM300SignVideoPlayer player;
-        private GTM300KeywordResult result;
-        private string activeLabel, sentence = "", prior = "";
+        private GTM300KeywordResult result, rowSource, previousSource;
+        private GTM300SignCue previousCue;
+        private string sentence = "", prior = "";
         private bool onlyKeywords, listening, error;
 
         private static RectTransform RectOf(Transform parent, string title, float w, float h, float x, float y)
@@ -81,7 +84,8 @@ namespace Panacea.GTM300
             Pane(backdrop, 57, 0);
             backdrop.SetAsFirstSibling();
             body = Label(main.rectTransform, 53, 22, Color.white);
-            context = Label(RectOf(panel, "Previous", 1040, 48, 0, 0), 30, 21, new Color(.76f,.84f,.91f));
+            highlight = body.gameObject.AddComponent<GTM300CaptionHighlight>();
+            context = Label(RectOf(panel, "Previous", 1040, 48, 0, 0), 30, 21, History);
             context.fontStyle = FontStyle.Normal;
             row = RectOf(panel, "Keywords", 1100, 82, 0, 0);
             for (int i = 0; i < 3; i++)
@@ -102,26 +106,18 @@ namespace Panacea.GTM300
             {
                 avatar.sizeDelta = new Vector2(864, 864);
                 player = avatar.GetComponent<GTM300SignVideoPlayer>() ?? avatar.gameObject.AddComponent<GTM300SignVideoPlayer>();
-                player.OnSign += Highlight;
                 var glow = RectOf(avatar, "Edge light", 975, 890, 0, 0);
                 Pane(glow, 0, 2);
                 glow.SetAsFirstSibling();
             }
-            Layout();
+            Sync(true);
         }
 
         public void Keywords(GTM300KeywordResult words)
         {
             result = words;
-            activeLabel = null;
-            for (int i = 0; i < chips.Length; i++)
-            {
-                emphasis[i] = 0;
-                fills[i].SetFloat("_Active", 0);
-                chips[i].color = Mint;
-            }
             if (player != null) player.Submit(words);
-            Layout();
+            Sync(true);
         }
 
         public void Display(string text, string previous, bool waiting, bool failed)
@@ -130,22 +126,46 @@ namespace Panacea.GTM300
             prior = previous ?? "";
             listening = waiting;
             error = failed;
-            Layout();
+            Sync(true);
         }
 
         public void SetMode(bool keywordsOnly)
         {
             onlyKeywords = keywordsOnly;
-            Layout();
+            Sync(true);
         }
 
-        private void Highlight(string id)
+        // Run after both the recognizer and the video player's Update, before the
+        // canvas rebuild. Compare utterance identity even if the text is repeated.
+        private void Sync(bool layout)
         {
-            activeLabel = null;
-            // A previous utterance may still be signing the same word.
-            if (result == null || id == null || player.CurrentResult != result) return;
-            foreach (var m in result.Motions)
-                if (m.wordId == id) activeLabel = m.label;
+            if (body == null) return;
+            var signing = player == null || error ? null : player.SigningResult;
+            var cue = signing == null ? null : player.CurrentCue;
+            float weight = cue == null ? 0 : player.MotionWeight;
+            // In full-text mode the transcript is live. In keyword-only mode the
+            // row belongs to the signing utterance until its final clip ends.
+            var words = error ? null : onlyKeywords ? signing ?? result : listening ? null : result;
+            var previous = signing != words ? signing : null;
+            var carried = previous == null ? null : cue ?? (previous == previousSource ? previousCue : null);
+            if (layout || rowSource != words || previousSource != previous || previousCue != carried)
+            {
+                rowSource = words;
+                previousSource = previous;
+                previousCue = carried;
+                Layout();
+            }
+            if (carried != null) context.color = Color.Lerp(History, Mint, weight);
+            var current = signing == words ? cue : null;
+            highlight.SetCue(!onlyKeywords && !listening && sentence == words?.SourceText ? current : null, weight);
+            for (int i = 0; i < chips.Length; i++)
+            {
+                float to = current?.KeywordIndex == i ? weight : 0;
+                if (emphasis[i] == to) continue;
+                emphasis[i] = to;
+                fills[i].SetFloat("_Active", to);
+                chips[i].color = Color.Lerp(Mint, Ink, to);
+            }
         }
 
         // Measure the glyphs after Unity wraps and fits the text. Font line boxes
@@ -196,10 +216,12 @@ namespace Panacea.GTM300
         private void Layout()
         {
             if (body == null) return;
-            int count = listening || error || result == null ? 0 : Mathf.Min(3, result.Keywords.Length);
+            int count = rowSource == null ? 0 : Mathf.Min(3, rowSource.Keywords.Length);
             bool focus = onlyKeywords && count > 0;
-            bool history = !focus && !string.IsNullOrEmpty(prior) && !error && prior.Length <= 43;
-            context.text = history ? prior : "";
+            bool history = !focus && !error && (previousCue != null || (!string.IsNullOrEmpty(prior) && prior.Length <= 43));
+            context.text = previousCue != null ? "이전 수어   ·   " + previousCue.Item.label : history ? prior : "";
+            context.color = History;
+            context.fontStyle = previousCue == null ? FontStyle.Normal : FontStyle.Bold;
             body.text = focus ? "" : sentence;
             // Keep two clauses on separate lines when the whole sentence won't fit.
             // The recognition result remains unchanged.
@@ -211,7 +233,7 @@ namespace Panacea.GTM300
                     body.text = sentence.Substring(0,split+1) + "\n" + sentence.Substring(split+2);
             }
             body.color = error ? new Color(1,.75f,.6f) : Color.white;
-            signal.gameObject.SetActive(listening && !history);
+            signal.gameObject.SetActive(listening && !history && !focus);
             CenterRows(history, signal.gameObject.activeSelf, count > 0, focus);
             float total = 0;
             const float gap = 19;
@@ -219,7 +241,7 @@ namespace Panacea.GTM300
             {
                 chips[i].transform.parent.gameObject.SetActive(i < count);
                 if (i >= count) continue;
-                chips[i].text = result.Keywords[i];
+                chips[i].text = rowSource.Keywords[i];
                 widths[i] = Mathf.Clamp(chips[i].preferredWidth + 90, 188, 510);
                 total += widths[i];
             }
@@ -238,28 +260,20 @@ namespace Panacea.GTM300
             }
         }
 
-        private void Update()
+        private void LateUpdate()
         {
             if (body == null) return;
+            Sync(false);
             if (signal.gameObject.activeInHierarchy)
                 for (int i = 0; i < bars.Length; i++)
                 {
                     float h = 13 + (2 - Mathf.Abs(i-2))*9 + 14*(.5f+.5f*Mathf.Sin(Time.unscaledTime*5+i*1.3f));
                     bars[i].sizeDelta = new Vector2(8,h);
                 }
-            for (int i = 0; i < 3; i++)
-            {
-                float to = activeLabel != null && chips[i].text == activeLabel ? 1 : 0;
-                if (emphasis[i] == to) continue;
-                emphasis[i] = Mathf.MoveTowards(emphasis[i], to, Time.unscaledDeltaTime*7.5f);
-                fills[i].SetFloat("_Active", emphasis[i]);
-                chips[i].color = Color.Lerp(Mint, Ink, emphasis[i]);
-            }
         }
 
         private void OnDestroy()
         {
-            if (player != null) player.OnSign -= Highlight;
             foreach (var mat in materials) Destroy(mat);
         }
     }

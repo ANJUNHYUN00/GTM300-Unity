@@ -12,8 +12,12 @@ namespace Panacea.GTM300
     {
         private const int MaxUtterances = 3; // current + two waiting
         [Range(0.75f, 2f)] public float signingSpeed = 1.45f;
-        public string CurrentId { get; private set; }
+        public GTM300SignCue CurrentCue => visible ? active.cue : null;
+        public string CurrentId => CurrentCue?.WordId;
         public GTM300KeywordResult CurrentResult => visible ? active.utterance.result : null;
+        // Retain the row across the short decoder handoff within an utterance.
+        internal GTM300KeywordResult SigningResult => Busy ? queue[0].result : null;
+        internal float MotionWeight { get; private set; }
         internal double Progress => visible && active.video.length > 0 ? active.video.time / active.video.length : 0;
         public int Completed { get; private set; }
         public int Failed { get; private set; }
@@ -24,7 +28,7 @@ namespace Panacea.GTM300
         private sealed class Utterance
         {
             public GTM300KeywordResult result;
-            public readonly List<GTM300SignManifestItem> items = new List<GTM300SignManifestItem>();
+            public readonly List<GTM300SignCue> items = new List<GTM300SignCue>();
             public float received = Time.realtimeSinceStartup;
             public float interval;
             public int prepared, finished;
@@ -34,7 +38,7 @@ namespace Panacea.GTM300
         {
             public VideoPlayer video;
             public Utterance utterance;
-            public GTM300SignManifestItem item;
+            public GTM300SignCue cue;
             public float deadline;
             public bool failed, ended;
         }
@@ -109,18 +113,18 @@ namespace Panacea.GTM300
             if (result == null || result.CancelSigns) { Clear(); return; }
             if (result.Motions.Length == 0) return; // A caption alone does not cancel a gesture.
 
-            if (Array.Exists(result.Motions, x => x.wordId == GTM300PtLexicon.StopId)) Clear();
+            if (Array.Exists(result.Motions, x => x.WordId == GTM300PtLexicon.StopId)) Clear();
             var sentence = new Utterance { result = result };
-            foreach (var item in result.Motions)
+            foreach (var cue in result.Motions)
             {
                 if (sentence.items.Count == GTM300PtLexicon.Limit) break;
-                if (!File.Exists(Path.Combine(Application.streamingAssetsPath, item.path)))
+                if (!File.Exists(Path.Combine(Application.streamingAssetsPath, cue.Item.path)))
                 {
-                    Debug.LogWarning("[GTM300-SIGN] 누락 " + item.wordId);
+                    Debug.LogWarning("[GTM300-SIGN] 누락 " + cue.WordId);
                     Failed++;
                     continue;
                 }
-                sentence.items.Add(item);
+                sentence.items.Add(cue);
             }
             if (sentence.items.Count == 0) return;
             sentence.interval = sentence.received - lastSubmission;
@@ -146,10 +150,10 @@ namespace Panacea.GTM300
             if (sentence == null) return;
             next = active == a ? b : a;
             next.utterance = sentence;
-            next.item = sentence.items[sentence.prepared++];
+            next.cue = sentence.items[sentence.prepared++];
             next.failed = next.ended = false;
             next.deadline = Time.realtimeSinceStartup + 6;
-            next.video.url = Path.Combine(Application.streamingAssetsPath, next.item.path);
+            next.video.url = Path.Combine(Application.streamingAssetsPath, next.cue.Item.path);
             next.video.Prepare();
         }
 
@@ -180,24 +184,26 @@ namespace Panacea.GTM300
             if (active != null)
             {
                 var v = active.video;
-                if (!visible && v.texture != null && v.frame >= 0)
+                long frame = v.frame;
+                if (!visible && v.texture != null && frame >= 0)
                 {
                     surface.texture = v.texture;
                     surface.enabled = visible = true;
-                    CurrentId = active.item.wordId;
                     OnSign?.Invoke(CurrentId);
                     Debug.Log("[GTM300-SIGN] start " + CurrentId);
                 }
-                if (visible && idle != null && v.length > 0)
+                if (visible && frame >= 0)
                 {
-                    // Only blend the neutral lead-in and return. Keep all moving hands sharp.
-                    float edge = (float)Math.Min(v.time, v.length-v.time);
-                    material.SetFloat("_Motion", Mathf.SmoothStep(0, 1, edge/.08f));
+                    // One decoded frame drives both the neutral-pose blend and the HUD.
+                    // Neither a delayed decoder nor a speed change can advance the highlight alone.
+                    float edge = v.frameCount > 1 ? Mathf.Min(frame, (long)v.frameCount - 1 - frame) : frame;
+                    MotionWeight = idle == null ? 1 : Mathf.SmoothStep(0, 1, edge / Mathf.Max(1, v.frameRate * .08f));
+                    material.SetFloat("_Motion", MotionWeight);
                 }
                 if (active.ended || active.failed || now > active.deadline)
                 {
                     if (visible && active.ended && !active.failed) Completed++;
-                    else { Failed++; Debug.LogWarning("[GTM300-SIGN] 재생 실패 " + active.item.wordId); }
+                    else { Failed++; Debug.LogWarning("[GTM300-SIGN] 재생 실패 " + active.cue.WordId); }
                     ResetSurface();
                     Retire(active);
                     active = null;
@@ -205,7 +211,7 @@ namespace Panacea.GTM300
             }
             if (next != null && (next.failed || (!next.video.isPrepared && now > next.deadline)))
             {
-                Debug.LogWarning("[GTM300-SIGN] 준비 실패 " + next.item.wordId);
+                Debug.LogWarning("[GTM300-SIGN] 준비 실패 " + next.cue.WordId);
                 Retire(next);
                 next = null;
                 Failed++;
@@ -225,7 +231,7 @@ namespace Panacea.GTM300
         private void ResetSurface()
         {
             visible = false;
-            CurrentId = null;
+            MotionWeight = 0;
             if (material != null) material.SetFloat("_Motion", 1);
             if (surface != null) { surface.texture = idle; surface.enabled = idle != null; }
             OnSign?.Invoke(null);

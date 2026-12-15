@@ -107,7 +107,11 @@ namespace Panacea.GTM300
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
             var hits = new List<(int index, int length, GTM300SignManifestItem item)>();
-            string normalized = Regex.Replace(text.Normalize().ToLowerInvariant(), @"\s+", "");
+            string folded = text.Normalize().ToLowerInvariant();
+            var positions = new List<int>(folded.Length);
+            for (int i = 0; i < folded.Length; ++i)
+                if (!char.IsWhiteSpace(folded[i])) positions.Add(i);
+            string normalized = Regex.Replace(folded, @"\s+", "");
             // Whisper can split 무리 as 물이 in this specific phrase. Never rewrite the transcript.
             normalized = Regex.Replace(normalized, @"(어디가아프세요[?.!,]?)물이(?=하지마세요)", "$1무리");
             // 부정된 동작을 긍정으로 표시하지 않는다. 등록된 금지 표현은 하나의 의미 단위다.
@@ -122,12 +126,12 @@ namespace Panacea.GTM300
             if (hits.Count == 0) return null;
             hits.Sort((x, y) => x.index != y.index ? x.index.CompareTo(y.index) : y.length.CompareTo(x.length));
             int end = -1;
-            var choices = new List<(int index, GTM300SignManifestItem item)>();
+            var choices = new List<(int index, int length, GTM300SignManifestItem item)>();
             foreach (var h in hits)
             {
                 if (h.index < end) continue;
                 end = h.index + h.length;
-                choices.Add((h.index, h.item));
+                choices.Add(h);
             }
             var selected = choices.FindAll(h => h.item.HasMotion);
             if (selected.Count < 2)
@@ -138,12 +142,28 @@ namespace Panacea.GTM300
             int stop = selected.FindIndex(x => x.item.wordId == StopId);
             if (stop > 0) selected.RemoveRange(0, stop);
             var labels = new List<string>();
-            var motions = new List<GTM300SignManifestItem>();
+            var motions = new List<GTM300SignCue>();
             foreach (var choice in selected)
             {
                 if (labels.Count == Limit) break;
                 labels.Add(choice.item.label);
-                if (choice.item.HasMotion) motions.Add(choice.item);
+                if (!choice.item.HasMotion) continue;
+                int start = 0, length = 0;
+                // If normalization changed character offsets, highlight only the chip.
+                if (folded.Length == text.Length && normalized.Length == positions.Count)
+                {
+                    start = positions[choice.index];
+                    int after = choice.index + choice.length;
+                    int limit = positions[after-1] + 1;
+                    // Include inflections such as "남았어요", but never extend into
+                    // another match when speech recognition omits spaces.
+                    int next = choices.FindIndex(c => c.index >= after);
+                    int stopAt = next < 0 ? text.Length : positions[choices[next].index];
+                    int tail = limit;
+                    while (tail < stopAt && text[tail] >= '가' && text[tail] <= '힣') tail++;
+                    length = (tail-limit <= 4 ? tail : limit) - start;
+                }
+                motions.Add(new GTM300SignCue(choice.item, labels.Count-1, start, length));
             }
             return new GTM300KeywordResult(text, labels, motions.ToArray());
         }

@@ -138,11 +138,25 @@ namespace Panacea.GTM300
             ProcessFrames((position - cursor + clip.samples) % clip.samples);
         }
 
-        private void ProcessFrames(int available)
+        private void ProcessFrames(int available, bool streaming = true)
         {
             if (available >= step) lastUpdate = Time.realtimeSinceStartup;
             while (available >= step)
             {
+                // A cancelled mid-word preview can still own the worker when speech
+                // resumes. Preserve this pause in the ring until its own endpoint
+                // can be decoded. Yield to Update, never block the microphone or HUD.
+                // Keep enough headroom for the segment and its pre-roll on wrap.
+                if (streaming && automaticListening && first >= 0 && voiceFrames >= rate*.08f &&
+                    total-last >= rate*.56f && total-first+available < clip.samples-rate/2)
+                {
+                    if (worker == null)
+                    {
+                        Submit(true);
+                        tentativeEnd = last;
+                    }
+                    if (!preview || tentativeEnd != last || stop.IsCancellationRequested) return;
+                }
                 if (!clip.GetData(block, cursor)) { ReleaseMic(); CancelPreview(); speechCaption?.ReportOfflineError("마이크 입력 오류"); return; }
                 cursor = (cursor + step) % clip.samples;
                 available -= step;
@@ -379,7 +393,7 @@ namespace Panacea.GTM300
             total = cursor;
             boundary = total;
             if (clip.SetData(pcm, cursor+rate/2))
-                ProcessFrames(sample.samples+rate*2);
+                ProcessFrames(sample.samples+rate*2, streaming: false);
             ReleaseMic();
         }
 

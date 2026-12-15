@@ -55,6 +55,9 @@ namespace Panacea.GTM300
 
         private IEnumerator Start()
         {
+            // A hidden player has no display vblank and can otherwise run thousands
+            // of UI checks per second, competing with the local speech worker.
+            QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 60;
             string folder = Path.Combine(Application.dataPath, "..", "PTChecks");
             Directory.CreateDirectory(folder);
@@ -72,6 +75,11 @@ namespace Panacea.GTM300
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtQueue") >= 0)
             {
                 yield return TestQueue(speech, signs);
+                yield break;
+            }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtSync") >= 0)
+            {
+                yield return TestSync(speech, signs, folder);
                 yield break;
             }
             yield return Capture(Path.Combine(folder, "idle.png"));
@@ -132,6 +140,58 @@ namespace Panacea.GTM300
                 yield return TestDemos(speech, signs);
             yield return new WaitForSecondsRealtime(.5f);
             Application.Quit(ok && demosPassed ? 0 : 3);
+        }
+
+        private IEnumerator TestSync(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)
+        {
+            var sync = new GTM300PtSyncCheck();
+            var hud = speech.GetComponent<GTM300GlassHud>();
+            var text = speech.captionText;
+            var header = text.transform.parent.Find("Previous").GetComponent<UnityEngine.UI.Text>();
+            bool ok = true;
+            StartCoroutine(sync.Watch(speech, signs));
+            IEnumerator WaitForCue(string id)
+            {
+                float limit = Time.realtimeSinceStartup + 8;
+                while ((signs.CurrentId != id || signs.Progress < .25) && Time.realtimeSinceStartup < limit) yield return null;
+                ok &= signs.CurrentId == id && signs.MotionWeight > 0;
+            }
+
+            speech.ShowExample(3);
+            yield return WaitForCue("55");
+            yield return Capture(Path.Combine(folder, "synced.png"));
+            speech.ReportOfflinePartial("플랭크 10초");
+            yield return Capture(Path.Combine(folder, "partial.png"));
+            ok &= text.text == "플랭크 10초" && header.text.Contains("5개 남음");
+            speech.RestoreFinal();
+            yield return null;
+            ok &= text.text == GTM300PtLexicon.Phrases[2] && !header.text.Contains("이전 수어");
+
+            yield return WaitForCue("69");
+            speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
+            yield return Capture(Path.Combine(folder, "overlap.png"));
+            ok &= text.text == GTM300PtLexicon.Phrases[3] && header.text.Contains("조금 더");
+            hud.SetMode(true);
+            sync.KeywordsOnly = true;
+            yield return Capture(Path.Combine(folder, "focused.png"));
+            ok &= text.text == "" && header.text == "";
+            yield return WaitForCue("57");
+            hud.SetMode(false);
+            sync.KeywordsOnly = false;
+            yield return null;
+            ok &= text.text == GTM300PtLexicon.Phrases[3];
+            // An identical new transcript cannot inherit the previous one's emphasis.
+            speech.PublishOfflineResult(GTM300PtLexicon.Phrases[3]);
+            yield return null;
+            ok &= header.text.Contains("10초 남음");
+            speech.ShowExample(19);
+            yield return WaitForCue("75");
+            speech.ResetCaption();
+            yield return null;
+            ok &= !signs.Busy && header.text == "" && signs.Failed == 0;
+            ok &= sync.Finish(5, true) && rendered;
+            Debug.Log($"[PT-SYNC-TEST] success={ok}");
+            Application.Quit(ok ? 0 : 7);
         }
 
         private IEnumerator TestQueue(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
@@ -200,6 +260,8 @@ namespace Panacea.GTM300
 
         private IEnumerator TestDemos(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
         {
+            var sync = new GTM300PtSyncCheck();
+            StartCoroutine(sync.Watch(speech, signs));
             var pt = new GTM300PtLexicon(Application.streamingAssetsPath);
             var played = new List<string>();
             void Record(string id) { if (id != null) played.Add(id); }
@@ -209,7 +271,7 @@ namespace Panacea.GTM300
                 played.Clear();
                 int startCount = signs.Completed;
                 string text = GTM300PtLexicon.Phrases[number-1];
-                var expected = pt.Match(text).Motions.Select(x=>x.wordId).ToArray();
+                var expected = pt.Match(text).Motions.Select(x=>x.WordId).ToArray();
                 speech.ShowExample(number);
                 float limit = Time.realtimeSinceStartup+36;
                 while (signs.Busy && Time.realtimeSinceStartup < limit) yield return null;
@@ -221,6 +283,7 @@ namespace Panacea.GTM300
                 speech.ResetCaption();
             }
             signs.OnSign -= Record;
+            demosPassed &= sync.Finish(25);
             Debug.Log($"[PT-DEMO] success={demosPassed}");
         }
 
@@ -228,7 +291,7 @@ namespace Panacea.GTM300
         {
             var pt = new GTM300PtLexicon(Application.streamingAssetsPath);
             int success = 0, count = 0;
-            string Ids(GTM300KeywordResult r) => r == null ? "" : string.Join(",", r.Motions.Select(x=>x.wordId));
+            string Ids(GTM300KeywordResult r) => r == null ? "" : string.Join(",", r.Motions.Select(x=>x.WordId));
             var extractor = speech.GetComponent<GTM300KoreanKeywordExtractor>();
             foreach (int id in GTM300PtLexicon.DemoOrder)
             {
