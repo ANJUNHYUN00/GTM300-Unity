@@ -7,30 +7,45 @@ using UnityEngine.Video;
 
 namespace Panacea.GTM300
 {
-    // The two muted decoders alternate. A new utterance replaces only the pending signs.
+    // Keep utterances together while the second muted decoder prepares the next sign.
     public sealed class GTM300SignVideoPlayer : MonoBehaviour
     {
+        private const int MaxUtterances = 3; // current + two waiting
         [Range(0.75f, 2f)] public float signingSpeed = 1.45f;
         public string CurrentId { get; private set; }
+        public GTM300KeywordResult CurrentResult => visible ? active.utterance.result : null;
+        internal double Progress => visible && active.video.length > 0 ? active.video.time / active.video.length : 0;
         public int Completed { get; private set; }
         public int Failed { get; private set; }
-        public bool Busy => active != null || next != null || pending.Count > 0;
+        public int Superseded { get; private set; }
+        public bool Busy => queue.Count != 0;
         public event Action<string> OnSign;
+
+        private sealed class Utterance
+        {
+            public GTM300KeywordResult result;
+            public readonly List<GTM300SignManifestItem> items = new List<GTM300SignManifestItem>();
+            public float received = Time.realtimeSinceStartup;
+            public float interval;
+            public int prepared, finished;
+        }
 
         private sealed class Slot
         {
             public VideoPlayer video;
+            public Utterance utterance;
             public GTM300SignManifestItem item;
             public float deadline;
             public bool failed, ended;
         }
 
-        private readonly Queue<GTM300SignManifestItem> pending = new Queue<GTM300SignManifestItem>();
+        private readonly List<Utterance> queue = new List<Utterance>(MaxUtterances);
         private Slot a, b, active, next;
         private RawImage surface;
         private Material material;
         private Texture2D idle;
         private bool visible;
+        private float lastSubmission = float.NegativeInfinity;
 
         private void Awake()
         {
@@ -91,33 +106,71 @@ namespace Panacea.GTM300
         public void Submit(GTM300KeywordResult result)
         {
             if (!isActiveAndEnabled) return;
-            pending.Clear();
-            if (next != null) { next.video.Stop(); next = null; }
-            if (result == null || result.Motions.Length == 0) { Clear(); return; }
-            if (Array.Exists(result.Motions, x => x.wordId == "75")) Clear();
+            if (result == null || result.CancelSigns) { Clear(); return; }
+            if (result.Motions.Length == 0) return; // A caption alone does not cancel a gesture.
+
+            if (Array.Exists(result.Motions, x => x.wordId == GTM300PtLexicon.StopId)) Clear();
+            var sentence = new Utterance { result = result };
             foreach (var item in result.Motions)
             {
-                if (pending.Count >= GTM300PtLexicon.Limit) break;
+                if (sentence.items.Count == GTM300PtLexicon.Limit) break;
                 if (!File.Exists(Path.Combine(Application.streamingAssetsPath, item.path)))
                 {
                     Debug.LogWarning("[GTM300-SIGN] 누락 " + item.wordId);
                     Failed++;
                     continue;
                 }
-                pending.Enqueue(item);
+                sentence.items.Add(item);
             }
+            if (sentence.items.Count == 0) return;
+            sentence.interval = sentence.received - lastSubmission;
+            lastSubmission = sentence.received;
+            if (queue.Count == MaxUtterances)
+            {
+                // Sustained overload: keep the current sentence intact, retire the oldest
+                // unstarted one as a unit, and never silently drop a word in the middle.
+                var stale = queue[1];
+                if (next?.utterance == stale) { next.video.Stop(); next = null; }
+                queue.RemoveAt(1);
+                Superseded += stale.items.Count - stale.finished;
+                Debug.LogWarning("[GTM300-SIGN] 대기 문장 교체, 누적 생략 " + Superseded);
+            }
+            queue.Add(sentence);
             PrepareNext();
         }
 
         private void PrepareNext()
         {
-            if (next != null || pending.Count == 0) return;
+            if (next != null) return;
+            var sentence = queue.Find(q => q.prepared < q.items.Count);
+            if (sentence == null) return;
             next = active == a ? b : a;
-            next.item = pending.Dequeue();
+            next.utterance = sentence;
+            next.item = sentence.items[sentence.prepared++];
             next.failed = next.ended = false;
             next.deadline = Time.realtimeSinceStartup + 6;
             next.video.url = Path.Combine(Application.streamingAssetsPath, next.item.path);
             next.video.Prepare();
+        }
+
+        private void Retire(Slot slot)
+        {
+            slot.video.Stop();
+            if (++slot.utterance.finished == slot.utterance.items.Count) queue.Remove(slot.utterance);
+            slot.utterance = null;
+        }
+
+        private float Speed(Utterance sentence, float now)
+        {
+            // Change tempo only at neutral boundaries. Give longer, queued phrases
+            // a head start, then recover the normal pace on the next fresh phrase.
+            float delay = Mathf.Max(0, now - sentence.received - sentence.finished * 1.5f);
+            float pressure = queue.Count > 1 ? 1 : Mathf.Clamp01(delay / 1.5f);
+            // When three gestures have to fit a short speaking turn, start catching
+            // up at the first one, before a visible backlog develops.
+            float pace = sentence.items.Count == 3
+                ? Mathf.Lerp(1.12f, 1.28f, Mathf.InverseLerp(5.5f, 4, sentence.interval)) : 1;
+            return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
         }
 
         private void Update()
@@ -139,21 +192,21 @@ namespace Panacea.GTM300
                 {
                     // Only blend the neutral lead-in and return. Keep all moving hands sharp.
                     float edge = (float)Math.Min(v.time, v.length-v.time);
-                    material.SetFloat("_Motion", Mathf.SmoothStep(0, 1, edge/.14f));
+                    material.SetFloat("_Motion", Mathf.SmoothStep(0, 1, edge/.08f));
                 }
                 if (active.ended || active.failed || now > active.deadline)
                 {
                     if (visible && active.ended && !active.failed) Completed++;
                     else { Failed++; Debug.LogWarning("[GTM300-SIGN] 재생 실패 " + active.item.wordId); }
                     ResetSurface();
-                    v.Stop();
+                    Retire(active);
                     active = null;
                 }
             }
             if (next != null && (next.failed || (!next.video.isPrepared && now > next.deadline)))
             {
                 Debug.LogWarning("[GTM300-SIGN] 준비 실패 " + next.item.wordId);
-                next.video.Stop();
+                Retire(next);
                 next = null;
                 Failed++;
             }
@@ -162,7 +215,7 @@ namespace Panacea.GTM300
                 active = next;
                 next = null;
                 var v = active.video;
-                if (v.canSetPlaybackSpeed) v.playbackSpeed = signingSpeed;
+                if (v.canSetPlaybackSpeed) v.playbackSpeed = Speed(active.utterance, now);
                 active.deadline = now + Mathf.Max(8, (float)v.length * 1.6f + 2);
                 v.Play();
             }
@@ -180,10 +233,13 @@ namespace Panacea.GTM300
 
         public void Clear()
         {
-            pending.Clear();
+            queue.Clear();
+            lastSubmission = float.NegativeInfinity;
             ResetSurface();
             if (active != null && active.video != null) active.video.Stop();
             if (next != null && next.video != null) next.video.Stop();
+            if (a != null) a.utterance = null;
+            if (b != null) b.utterance = null;
             active = next = null;
         }
 

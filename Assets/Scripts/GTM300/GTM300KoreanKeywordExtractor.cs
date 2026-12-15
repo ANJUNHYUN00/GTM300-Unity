@@ -17,11 +17,14 @@ namespace Panacea.GTM300
         public string DisplayText => string.Join(" · ", Keywords);
 
         public GTM300SignManifestItem[] Motions { get; }
-        public GTM300KeywordResult(string sourceText, List<string> keywords, GTM300SignManifestItem[] motions = null)
+        public bool CancelSigns { get; }
+        public GTM300KeywordResult(string sourceText, List<string> keywords,
+            GTM300SignManifestItem[] motions = null, bool cancelSigns = false)
         {
             SourceText = sourceText ?? "";
             Keywords = keywords.ToArray();
             Motions = motions ?? Array.Empty<GTM300SignManifestItem>();
+            CancelSigns = cancelSigns;
         }
     }
 

@@ -114,6 +114,12 @@ namespace Panacea.GTM300
         {
             result = words;
             activeLabel = null;
+            for (int i = 0; i < chips.Length; i++)
+            {
+                emphasis[i] = 0;
+                fills[i].SetFloat("_Active", 0);
+                chips[i].color = Mint;
+            }
             if (player != null) player.Submit(words);
             Layout();
         }
@@ -136,7 +142,8 @@ namespace Panacea.GTM300
         private void Highlight(string id)
         {
             activeLabel = null;
-            if (result == null || id == null) return;
+            // A previous utterance may still be signing the same word.
+            if (result == null || id == null || player.CurrentResult != result) return;
             foreach (var m in result.Motions)
                 if (m.wordId == id) activeLabel = m.label;
         }

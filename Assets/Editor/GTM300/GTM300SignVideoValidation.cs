@@ -72,6 +72,7 @@ namespace Panacea.GTM300.EditorTools
             Check("어지러오세요. 앉아서 숨 고르세요.", "76q 47 52", false);
             Check("멈추세요. 바벨을 내려 놓으세요.", "75 12", false);
             Check("멈추세요. 발을 내려놓으세요.", "75", false);
+            Check("좋아요, 5개 남았어요. 조금만 더! 멈추세요!", "75", false);
             Check("21분", "", false);
             Check("숨을 내쉬세요", "49", false);
             Check("의자를 낮춰주세요", "13", false);

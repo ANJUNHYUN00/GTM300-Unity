@@ -28,6 +28,7 @@ namespace Panacea.GTM300
         public readonly GTM300SignManifestItem[] Items;
         public readonly string Root;
         public const int Limit = 3;
+        public const string StopId = "75";
         private static readonly Regex Negated = new Regex(
             @"(?:지(?:는)?(?:마|말|않|못)|안(?:아프|아파|괜찮|쉬|멈|어지|좋|할|돼|하|됩|앉|올|내|버티|되|된|됩|빼)|못하|하지말|지말|아니|말고|말아|않아|않습|금지)");
         public static readonly string[] Phrases =
@@ -112,7 +113,7 @@ namespace Panacea.GTM300
             // 부정된 동작을 긍정으로 표시하지 않는다. 등록된 금지 표현은 하나의 의미 단위다.
             string checkedText = Regex.Replace(normalized, @"무리(는)?하지(는)?(마|말|않)|으쓱하지마", "");
             if (Negated.IsMatch(checkedText))
-                return new GTM300KeywordResult(text, new List<string>());
+                return new GTM300KeywordResult(text, new List<string>(), cancelSigns: true);
             foreach (var item in Items)
             {
                 var match = item.Matcher.Match(normalized);
@@ -133,6 +134,9 @@ namespace Panacea.GTM300
                 foreach (var choice in choices)
                     if (!choice.item.HasMotion && selected.Count < Limit) selected.Add(choice);
             selected.Sort((a, b) => a.index.CompareTo(b.index));
+            // A stop supersedes earlier cues, even past the three-keyword limit.
+            int stop = selected.FindIndex(x => x.item.wordId == StopId);
+            if (stop > 0) selected.RemoveRange(0, stop);
             var labels = new List<string>();
             var motions = new List<GTM300SignManifestItem>();
             foreach (var choice in selected)
