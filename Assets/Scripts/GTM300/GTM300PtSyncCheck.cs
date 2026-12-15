@@ -12,6 +12,12 @@ namespace Panacea.GTM300
         private readonly HashSet<GTM300SignCue> observed = new HashSet<GTM300SignCue>();
         private int frames, mismatches, previousFrames;
         private int handoffs, blankFrames;
+        private long lastFrame, advanced, skipped;
+        private float advancedAt, maxHold, longestRender, renderDuringHold;
+        private int advancedOn;
+        private string slowest;
+        internal int LongHolds { get; private set; }
+        internal System.Func<GTM300SignCue, long, bool> IsForcedHold;
         private float sumGap, longestGap, lastVisible, largestStep, lastWeight;
         private GTM300SignCue lastCue;
         private GTM300KeywordResult lastResult;
@@ -48,6 +54,37 @@ namespace Panacea.GTM300
                 if (cue != null)
                 {
                     float now = Time.realtimeSinceStartup;
+                    // Track actual source-frame progress, including time spent
+                    // holding the last pose while a decoder is reopened.
+                    long frame = signs.PresentedFrame;
+                    if (cue == lastCue)
+                    {
+                        renderDuringHold = Mathf.Max(renderDuringHold, now-lastVisible);
+                        longestRender = Mathf.Max(longestRender, renderDuringHold);
+                    }
+                    if (cue != lastCue || frame != lastFrame)
+                    {
+                        if (cue == lastCue)
+                        {
+                            if (frame < lastFrame) mismatches++;
+                            skipped += System.Math.Max(0, frame-lastFrame-1);
+                            float hold = now-advancedAt;
+                            if (hold >= .14f)
+                                Debug.Log($"[PT-HOLD] word={cue.WordId} frame={lastFrame} holdMs={hold*1000:F1} renders={frames-advancedOn} longestRenderMs={renderDuringHold*1000:F1}");
+                            if (hold >= .4f && IsForcedHold?.Invoke(cue, lastFrame) != true)
+                                LongHolds++;
+                            if (hold > maxHold)
+                            {
+                                maxHold = hold;
+                                slowest = cue.WordId;
+                            }
+                        }
+                        lastFrame = frame;
+                        advancedAt = now;
+                        advancedOn = frames;
+                        renderDuringHold = 0;
+                        advanced++;
+                    }
                     if (lastCue != null && cue != lastCue && lastResult == signs.CurrentResult)
                     {
                         // End of the last displayed frame to end of the first
@@ -94,6 +131,7 @@ namespace Panacea.GTM300
         {
             stopped = true;
             bool ok = frames > 0 && blankFrames == 0 && mismatches == 0 && observed.Count == expected && (!requireOverlap || previousFrames > 0);
+            Debug.Log($"[PT-FRAMES] distinct={advanced} skipped={skipped} maxHoldMs={maxHold*1000:F1} word={slowest} longestRenderMs={longestRender*1000:F1} longHolds={LongHolds}");
             Debug.Log($"[PT-TRANSITION] count={handoffs} meanMs={sumGap*1000/Mathf.Max(1,handoffs):F1} maxMs={longestGap*1000:F1} maxWeightStep={largestStep:F3} blankFrames={blankFrames}");
             Debug.Log($"[PT-SYNC] success={ok} signs={observed.Count}/{expected} frames={frames} previous={previousFrames} mismatches={mismatches}");
             return ok;

@@ -4,7 +4,7 @@ param(
     [switch]$Fast, [switch]$Rapid, [switch]$Burst,
     [switch]$Quiet, [switch]$Hum, [string]$Samples, [switch]$Study,
     [ValidateRange(-10,10)][int]$VoiceRate = 0, [switch]$Exact,
-    [ValidateRange(1,10)][int]$Cycles = 1
+    [ValidateRange(1,10)][int]$Cycles = 1, [switch]$Stall
 )
 $ErrorActionPreference = 'Stop'
 if ($Quiet -and $Hum) { throw 'Choose one input condition.' }
@@ -55,19 +55,22 @@ $options = '-gtmPtSmoke -gtmPtLatency -screen-fullscreen 0 -screen-width 1440 -s
 if ($Fast) { $options += ' -gtmPtFast' }
 if ($Rapid) { $options += ' -gtmPtRapid' }
 if ($Study) { $options += ' -gtmPtStudy' }
+if ($Stall) { $options += ' -gtmPtStall' }
 if ($Cycles -gt 1) { $options += " -gtmPtCycles $Cycles" }
 if ($Quiet) { $options += ' -gtmPtQuiet' }
 if ($Hum) { $options += ' -gtmPtHum' }
 if ($Samples -or $VoiceRate -ne 0) { $options += ' -gtmPtSamples "' + $dir.FullName + '"' }
 if ($Burst) { $options += ' -gtmPtBurst' }
 $process = Start-Process -FilePath $player -WindowStyle Hidden -PassThru -Wait -ArgumentList ($options + ' -logFile "' + $log + '"')
-$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-CYCLE|PT-SIGNS|PT-HIGHLIGHT|PT-SYNC|PT-DEVICE|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
+$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|PT-CYCLE|PT-SIGNS|PT-HIGHLIGHT|PT-FRAMES|PT-HOLD|PT-STALL|PT-SYNC|PT-DEVICE|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
 $result
 $expected = $order.Count * $Cycles
 if (!($result -match "results=$expected extra=0 ")) { throw "Unexpected sentence count in $log" }
 if (($Samples -or $VoiceRate -ne 0) -and !($result -match 'PT-LAG\] externalSamples=True')) { throw 'Player did not confirm the external samples.' }
 if ($Exact -and !($result -match 'PT-LAG\] characterErrors=0/[1-9][0-9]*$')) { throw "Caption mismatch or missing utterance in $log" }
 if ($Rapid -and !($result -match 'PT-LAG\] gapMs=480 ')) { throw 'Player did not confirm rapid mode.' }
+if ($Stall -and !($result -match 'PT-STALL\] success=True')) { throw "Check the forced recovery in $log" }
+if ($result -match 'PT-FRAMES\] .*longHolds=[1-9]') { throw "Unexpected sign frame hold of 400 ms or more in $log" }
 if ($Study -and (!($result -match 'PT-LAG\] study=True') -or !($result -match "match=$expected/$expected "))) { throw "Check the study vocabulary in $log" }
 if ($Quiet -and !($result -match 'PT-LAG\] quiet=True')) { throw 'Player did not confirm quiet mode.' }
 if ($Hum -and !($result -match 'hum=True')) { throw 'Player did not confirm background noise.' }

@@ -26,6 +26,7 @@ namespace Panacea.GTM300
         public int Failed { get; private set; }
         internal int Resumes { get; private set; }
         internal int Reopens { get; private set; }
+        internal long PresentedFrame => visible ? active.lastFrame : -1;
         internal int Primed { get; private set; }
         internal int PreloadHits { get; private set; }
         internal bool Preloaded => draft != null && draft.parked;
@@ -54,8 +55,9 @@ namespace Panacea.GTM300
             public float deadline;
             public bool failed, ended;
             public bool warming, parked, retried, reopening, reopened;
-            public long lastFrame;
-            public float progressAt;
+            public long lastFrame, retryFrame;
+            public float progressAt, speed;
+            public int unchangedUpdates;
         }
 
         private readonly List<Utterance> queue = new List<Utterance>(MaxUtterances);
@@ -192,6 +194,7 @@ namespace Panacea.GTM300
             slot.failed = slot.ended = slot.warming = slot.parked = slot.retried = false;
             slot.reopening = slot.reopened = false;
             slot.lastFrame = -1;
+            slot.unchangedUpdates = 0;
             slot.deadline = Time.realtimeSinceStartup + 6;
             slot.video.url = Path.Combine(Application.streamingAssetsPath, cue.Item.path);
             slot.video.Prepare();
@@ -252,8 +255,19 @@ namespace Panacea.GTM300
             // Three consecutive gestures can outlast a short spoken instruction.
             // Reserve the higher ceiling for this overlap, never change speed mid-sign.
             if (sentence.items.Count == 3 && (speaking || queue.Count > 1))
-                return Mathf.Min(2, signingSpeed * 1.34f);
+                return Mathf.Min(2, signingSpeed * 1.38f);
             return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
+        }
+
+        private static void SetClock(Slot slot, float speed)
+        {
+            // Silent, independent clips. Avoid catch-up seeks in the middle
+            // of a gesture when a render frame arrives late.
+            var video = slot.video;
+            if (video.canSetSkipOnDrop && video.skipOnDrop) video.skipOnDrop = false;
+            if (video.canSetPlaybackSpeed && !Mathf.Approximately(video.playbackSpeed, speed))
+                video.playbackSpeed = speed;
+            slot.speed = video.playbackSpeed;
         }
 
         // Prepare() opens the decoder, but its texture may still be empty. Decode
@@ -267,9 +281,8 @@ namespace Panacea.GTM300
                 slot.warming = true;
                 // Keep the same clock rate when parking the next word of
                 // this utterance. Re-evaluate the pace at the actual handoff.
-                if (video.canSetPlaybackSpeed)
-                    video.playbackSpeed = active != null && slot.utterance == active.utterance
-                        ? active.video.playbackSpeed : signingSpeed;
+                SetClock(slot, active != null && slot.utterance == active.utterance
+                    ? active.speed : signingSpeed);
                 video.Play();
                 return;
             }
@@ -285,6 +298,7 @@ namespace Panacea.GTM300
             {
                 if (!v.isPrepared) return;
                 active.reopening = false;
+                SetClock(active, active.speed);
                 if (v.canSetTime && active.lastFrame >= 0) v.frame = active.lastFrame;
                 v.Play();
                 return;
@@ -295,6 +309,11 @@ namespace Panacea.GTM300
             {
                 active.lastFrame = frame;
                 active.progressAt = now;
+                active.unchangedUpdates = 0;
+                // A separate interruption after sustained playback gets its
+                // own quick retry. A frozen decoder cannot reset this budget.
+                if (active.retried && frame-active.retryFrame >= 6)
+                    active.retried = active.reopened = false;
                 if (heldFrame != null)
                 {
                     surface.texture = v.texture;
@@ -312,7 +331,7 @@ namespace Panacea.GTM300
             OnSign?.Invoke(CurrentId);
             Debug.Log("[GTM300-SIGN] start " + CurrentId);
             if (GTM300PtSmoke.Requested)
-                Debug.Log($"[PT-PLAY] id={CurrentId} offset={now-active.utterance.received:F3} speed={v.playbackSpeed:F2} frame={frame}");
+                Debug.Log($"[PT-PLAY] id={CurrentId} offset={now-active.utterance.received:F3} speed={v.playbackSpeed:F2} frame={frame} skip={v.skipOnDrop}");
         }
 
         private void CheckProgress(float now)
@@ -326,14 +345,26 @@ namespace Panacea.GTM300
                 if (still >= .08f) active.ended = true;
                 return;
             }
-            if (still < (visible ? .50f : 1.25f)) return;
+            // Distinguish a paused decoder from an unchanged video frame.
+            // Don't perform a destructive seek on the first render update
+            // after a long Unity frame. Allow extra time for a cold start.
+            if (active.reopened)
+            {
+                if (still >= 1.5f) active.failed = true;
+                return;
+            }
+            if (!visible)
+            {
+                if (still < .65f) return;
+            }
+            else if (!v.isPaused)
+            {
+                float budget = Mathf.Clamp(5f / Mathf.Max(1, v.frameRate*active.speed), .14f, .30f);
+                if (++active.unchangedUpdates < 3 || still < budget) return;
+            }
+            active.unchangedUpdates = 0;
             if (active.retried)
             {
-                if (active.reopened)
-                {
-                    if (still >= 1.5f) active.failed = true;
-                    return;
-                }
                 // Play() alone can leave a decoder frozen. Reopen the same
                 // slot once, keeping the last pose and highlight until the
                 // decoder advances. Never enqueue the word or fire OnSign twice.
@@ -344,7 +375,7 @@ namespace Panacea.GTM300
                     surface.texture = heldFrame;
                 }
                 Reopens++;
-                Debug.LogWarning($"[GTM300-SIGN] reopen {active.cue.WordId} frame={active.lastFrame}");
+                Debug.LogWarning($"[GTM300-SIGN] reopen {active.cue.WordId} frame={active.lastFrame} still={still:F3}");
                 active.reopening = active.reopened = true;
                 active.progressAt = now;
                 v.Stop();
@@ -352,14 +383,12 @@ namespace Panacea.GTM300
                 return;
             }
             active.retried = true;
+            active.retryFrame = active.lastFrame;
             active.progressAt = now;
             Resumes++;
-            Debug.LogWarning($"[GTM300-SIGN] resume {active.cue.WordId} frame={active.lastFrame}");
-            if (v.isPlaying)
-            {
-                v.Pause();
-                if (v.canSetTime && active.lastFrame >= 0) v.frame = active.lastFrame;
-            }
+            Debug.LogWarning($"[GTM300-SIGN] resume {active.cue.WordId} frame={active.lastFrame} still={still:F3} paused={v.isPaused}");
+            if (v.isPlaying) v.Pause();
+            SetClock(active, active.speed);
             v.Play();
         }
 
@@ -402,7 +431,7 @@ namespace Panacea.GTM300
                 active = next;
                 next = null;
                 var v = active.video;
-                if (v.canSetPlaybackSpeed) v.playbackSpeed = Speed(active.utterance, now);
+                SetClock(active, Speed(active.utterance, now));
                 active.progressAt = now;
                 active.deadline = now + Mathf.Max(8, (float)v.length * 1.6f + 2);
                 if (active.parked)

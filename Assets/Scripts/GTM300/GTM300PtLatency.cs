@@ -187,8 +187,12 @@ namespace Panacea.GTM300
             }
             speech.OnFinalResult += OnFinal;
             signs.OnSign += OnSign;
+            var interruption = Array.IndexOf(args, "-gtmPtStall") >= 0
+                ? new GTM300PtSmoke.Interruption("47", .57, true, false) : null;
+            if (interruption != null) sync.IsForcedHold = interruption.Matches;
             while (Time.realtimeSinceStartup-started < stream.length)
             {
+                interruption?.Tick(signs);
                 // Simulate a capture backlog spanning internal pauses AND the start
                 // of sentence two. The same samples reach the normal ring reader.
                 if (burst && Time.realtimeSinceStartup-started < ends[0] + gapFrames/(float)Hz + .2f)
@@ -210,15 +214,21 @@ namespace Panacea.GTM300
             speech.OnFinalResult -= OnFinal;
             engine.EndCapture();
             float deadline = Time.realtimeSinceStartup + 25;
-            while (signs.Busy && Time.realtimeSinceStartup < deadline) yield return null;
+            while (signs.Busy && Time.realtimeSinceStartup < deadline)
+            {
+                interruption?.Tick(signs);
+                yield return null;
+            }
             signs.OnSign -= OnSign;
             bool played = !signs.Busy && signs.Failed == 0 && signs.Superseded == 0 &&
                 signs.Completed == expected.Count && observed.SequenceEqual(expected) && waits.Count == firstFrames.Count;
             played &= sync.Finish(expected.Count);
+            played &= sync.LongHolds == 0;
+            if (interruption != null) played &= interruption.Finish();
             played &= highlights.Count == firstFrames.Count;
             Debug.Log($"[PT-HIGHLIGHT] count={highlights.Count} mean={highlights.DefaultIfEmpty().Average():F3} max={highlights.DefaultIfEmpty().Max():F3}");
             if (gapFrames == 7680 && signs.SpeechPaced == 0) played = false;
-            Debug.Log($"[PT-SIGNS] speechPaced={signs.SpeechPaced} primed={signs.Primed} preloadHits={signs.PreloadHits}");
+            Debug.Log($"[PT-SIGNS] speechPaced={signs.SpeechPaced} primed={signs.Primed} preloadHits={signs.PreloadHits} resumes={signs.Resumes} reopens={signs.Reopens}");
             Debug.Log($"[PT-SIGNS] success={played} selected={expected.Count} started={observed.Count} completed={signs.Completed} " +
                       $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
                       $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +

@@ -288,6 +288,64 @@ namespace Panacea.GTM300
             Application.Quit(ok ? 0 : 11);
         }
 
+        // Test the actual active decoder, never the preloaded slot. Time the
+        // first advancing source frame after recovery, not the call to Play().
+        internal sealed class Interruption
+        {
+            private readonly string word;
+            private readonly double position;
+            private readonly bool reopen, freeze;
+            private float started, speed;
+            private long frozenFrame;
+            private GTM300SignCue frozenCue;
+            private int resumes, reopens, attempts;
+            private float recoveredMs = -1;
+
+            internal Interruption(string word, double position, bool reopen, bool freeze)
+            {
+                this.word = word;
+                this.position = position;
+                this.reopen = reopen;
+                this.freeze = freeze;
+            }
+
+            internal bool Matches(GTM300SignCue cue, long frame) => cue == frozenCue && frame == frozenFrame;
+
+            internal void Tick(GTM300SignVideoPlayer signs)
+            {
+                if (recoveredMs >= 0 || signs.CurrentId != word || signs.Progress < position) return;
+                if (attempts == 0 || (reopen && attempts == 1 && signs.Resumes > resumes))
+                {
+                    var surface = signs.transform.Find("PT Sign").GetComponent<UnityEngine.UI.RawImage>();
+                    var video = signs.GetComponents<VideoPlayer>().FirstOrDefault(v => v.texture == surface.texture);
+                    if (video == null) return;
+                    if (attempts == 0)
+                    {
+                        started = Time.realtimeSinceStartup;
+                        speed = signs.CurrentSpeed;
+                        resumes = signs.Resumes;
+                        reopens = signs.Reopens;
+                    }
+                    frozenCue = signs.CurrentCue;
+                    frozenFrame = signs.PresentedFrame;
+                    if (freeze) video.playbackSpeed = 0;
+                    else video.Pause();
+                    attempts++;
+                    return;
+                }
+                if (signs.Resumes == resumes+1 && signs.Reopens == reopens+(reopen ? 1 : 0) &&
+                    signs.PresentedFrame > frozenFrame && Mathf.Abs(signs.CurrentSpeed-speed) < .01f)
+                    recoveredMs = (Time.realtimeSinceStartup-started)*1000;
+            }
+
+            internal bool Finish()
+            {
+                bool ok = attempts == (reopen ? 2 : 1) && recoveredMs > 0 && recoveredMs < (reopen ? 750 : 400);
+                Debug.Log($"[PT-STALL] success={ok} word={word} freeze={freeze} attempts={attempts} recoveredMs={recoveredMs:F1}");
+                return ok;
+            }
+        }
+
         private IEnumerator CheckRecovery(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
         {
             var events = new List<string>();
@@ -299,29 +357,22 @@ namespace Panacea.GTM300
             var rest = surface.texture;
             speech.ShowExample(4);
             float limit = Time.realtimeSinceStartup + 15;
-            bool paused = false, pausedAgain = false;
             bool reopen = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtReopen") >= 0;
+            bool freeze = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtFreeze") >= 0;
+            var interruption = new Interruption("46", .3, reopen, freeze);
+            sync.IsForcedHold = interruption.Matches;
             while (signs.Busy && Time.realtimeSinceStartup < limit)
             {
-                if ((!paused || (reopen && !pausedAgain && signs.Resumes == 1)) &&
-                    signs.CurrentId == "46" && signs.Progress > .3)
-                {
-                    var video = signs.GetComponents<VideoPlayer>().FirstOrDefault(v => v.texture == surface.texture);
-                    if (video != null)
-                    {
-                        video.Pause();
-                        pausedAgain = paused;
-                        paused = true;
-                    }
-                }
+                interruption.Tick(signs);
                 yield return null;
             }
             signs.OnSign -= Record;
-            bool ok = sync.Finish(2) && paused && pausedAgain == reopen && signs.Reopens == (reopen ? 1 : 0) &&
+            bool ok = sync.Finish(2) && signs.Reopens == (reopen ? 1 : 0) &&
                       !signs.Busy && signs.Failed == 0 &&
                       signs.Completed == 2 && signs.Resumes == 1 && string.Join(",",events) == "57,46" &&
                       surface.texture == rest && rest != null && signs.MotionWeight == 0;
-            Debug.Log($"[PT-RECOVERY] success={ok} paused={paused} resumes={signs.Resumes} reopens={signs.Reopens} completed={signs.Completed}");
+            ok &= interruption.Finish();
+            Debug.Log($"[PT-RECOVERY] success={ok} resumes={signs.Resumes} reopens={signs.Reopens} completed={signs.Completed}");
             Application.Quit(ok ? 0 : 9);
         }
 
