@@ -23,6 +23,7 @@ namespace Panacea.GTM300
         public int Failed { get; private set; }
         internal int Resumes { get; private set; }
         internal int Primed { get; private set; }
+        internal int SpeechPaced { get; private set; }
         internal GTM300OfflineWhisperStt SpeechInput { get; set; }
         public int Superseded { get; private set; }
         public bool Busy => queue.Count != 0;
@@ -121,7 +122,7 @@ namespace Panacea.GTM300
 
             if (Array.Exists(result.Motions, x => x.WordId == GTM300PtLexicon.StopId))
             {
-                if (Busy) Debug.Log("[GTM300-SIGN] stop interrupted " + CurrentId);
+                if (Busy) Debug.Log($"[GTM300-SIGN] stop interrupted {CurrentId} progress={Progress:F2}");
                 Clear();
             }
             var sentence = new Utterance { result = result };
@@ -189,7 +190,10 @@ namespace Panacea.GTM300
             // its caption arrives. Adjust only at a gesture boundary. A partial
             // transcript never enqueues a sign or cancels one in progress.
             if (sentence.items.Count > 1 && SpeechInput != null && SpeechInput.SpeechUnderway)
+            {
+                SpeechPaced++;
                 pace = Mathf.Max(pace, 1.24f);
+            }
             return Mathf.Min(2, signingSpeed * Mathf.Lerp(pace, 1.28f, pressure));
         }
 
@@ -202,7 +206,10 @@ namespace Panacea.GTM300
             if (!next.warming)
             {
                 next.warming = true;
-                if (video.canSetPlaybackSpeed) video.playbackSpeed = 1;
+                // Keep the same clock rate when parking the next word of
+                // this utterance. Re-evaluate the pace at the actual handoff.
+                if (video.canSetPlaybackSpeed)
+                    video.playbackSpeed = next.utterance == active.utterance ? active.video.playbackSpeed : signingSpeed;
                 video.Play();
                 return;
             }
@@ -231,6 +238,8 @@ namespace Panacea.GTM300
             surface.enabled = visible = true;
             OnSign?.Invoke(CurrentId);
             Debug.Log("[GTM300-SIGN] start " + CurrentId);
+            if (GTM300PtSmoke.Requested)
+                Debug.Log($"[PT-PLAY] id={CurrentId} offset={now-active.utterance.received:F3} speed={v.playbackSpeed:F2} frame={frame}");
         }
 
         private void CheckProgress(float now)

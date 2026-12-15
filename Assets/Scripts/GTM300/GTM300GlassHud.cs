@@ -72,7 +72,7 @@ namespace Panacea.GTM300
             return t;
         }
 
-        public void Build(Text main, RectTransform avatar)
+        public void Build(Text main, RectTransform avatar, GTM300OfflineWhisperStt speechInput)
         {
             glass = Resources.Load<Shader>("GTM300Glass");
             var panel = (RectTransform)main.transform.parent;
@@ -106,7 +106,7 @@ namespace Panacea.GTM300
             {
                 avatar.sizeDelta = new Vector2(864, 864);
                 player = avatar.GetComponent<GTM300SignVideoPlayer>() ?? avatar.gameObject.AddComponent<GTM300SignVideoPlayer>();
-                player.SpeechInput = GetComponent<GTM300OfflineWhisperStt>();
+                player.SpeechInput = speechInput;
                 var glow = RectOf(avatar, "Edge light", 975, 890, 0, 0);
                 Pane(glow, 0, 2);
                 glow.SetAsFirstSibling();

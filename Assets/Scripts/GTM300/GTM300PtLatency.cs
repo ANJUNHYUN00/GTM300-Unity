@@ -16,6 +16,12 @@ namespace Panacea.GTM300
         internal static IEnumerator Run(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)
         {
             var engine = speech.offlineWhisper;
+            if (engine == null || signs.SpeechInput != engine)
+            {
+                Debug.LogError("[PT-LAG] Avatar is not connected to the caption input");
+                Application.Quit(5);
+                yield break;
+            }
             if (!CheckBackground(engine))
             {
                 Debug.LogError("[PT-LAG] Background alone started recognition");
@@ -179,6 +185,8 @@ namespace Panacea.GTM300
             bool played = !signs.Busy && signs.Failed == 0 && signs.Superseded == 0 &&
                 signs.Completed == expected.Count && observed.SequenceEqual(expected) && waits.Count == firstFrames.Count;
             played &= sync.Finish(expected.Count);
+            if (gapFrames == 7680 && signs.SpeechPaced == 0) played = false;
+            Debug.Log($"[PT-SIGNS] speechPaced={signs.SpeechPaced} primed={signs.Primed}");
             Debug.Log($"[PT-SIGNS] success={played} selected={expected.Count} started={observed.Count} completed={signs.Completed} " +
                       $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
                       $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +

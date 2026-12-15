@@ -113,13 +113,15 @@ namespace Panacea.GTM300
 
             ResolveCaption();
             ResolveRouter();
+            // A saved speech controller can wake before the runtime microphone
+            // installer. Bind the player to the same engine that supplies text.
+            ResolveOfflineWhisper();
             if (captionText != null)
             {
                 hud = gameObject.AddComponent<GTM300GlassHud>();
-                hud.Build(captionText, GameObject.Find("PhotoAvatar")?.GetComponent<RectTransform>());
+                hud.Build(captionText, GameObject.Find("PhotoAvatar")?.GetComponent<RectTransform>(), offlineWhisper);
             }
             FindPreferredMicrophone();
-            ResolveOfflineWhisper();
 
             if (useOfflineWhisper)
             {
