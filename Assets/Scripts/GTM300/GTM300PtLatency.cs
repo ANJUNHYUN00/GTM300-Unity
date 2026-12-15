@@ -13,7 +13,7 @@ namespace Panacea.GTM300
     internal static class GTM300PtLatency
     {
         private const int Hz = 16000, Block = 320;
-        internal static IEnumerator Run(GTM300KoreanSpeechCaption speech, string folder)
+        internal static IEnumerator Run(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, string folder)
         {
             var engine = speech.offlineWhisper;
             var vocabulary = new GTM300PtLexicon(Application.streamingAssetsPath);
@@ -62,21 +62,47 @@ namespace Panacea.GTM300
             if (!stream.SetData(samples.ToArray(),0)) { Application.Quit(4); yield break; }
             engine.BeginReplay(stream);
             var latency = new List<float>();
+            var expected = new List<string>();
+            var observed = new List<string>();
+            var firstFrames = new Dictionary<int, float>();
+            var waits = new List<float>();
+            float lastFinal = 0, transition = -1, maxGap = 0;
             int matches = 0, extra = 0;
             float started = Time.realtimeSinceStartup;
-            string Ids(string text) => string.Join(",", vocabulary.Match(text)?.Motions.Select(x => x.wordId)
-                                                          ?? Enumerable.Empty<string>());
+            string[] Ids(string text) => vocabulary.Match(text)?.Motions.Select(x => x.wordId).ToArray()
+                                         ?? Array.Empty<string>();
             void OnFinal(string text)
             {
                 int i = latency.Count;
                 if (i >= order.Length) { extra++; return; }
-                float lag = Time.realtimeSinceStartup - started - ends[i];
+                lastFinal = Time.realtimeSinceStartup;
+                float lag = lastFinal - started - ends[i];
                 latency.Add(lag);
-                string ids = Ids(text);
-                if (ids == Ids(GTM300PtLexicon.Phrases[order[i]-1])) matches++;
-                Debug.Log($"[PT-LAG] #{order[i]} lag={lag:F3} signs={ids}");
+                var ids = Ids(text);
+                if (ids.SequenceEqual(Ids(GTM300PtLexicon.Phrases[order[i]-1]))) matches++;
+                if (ids.Length > 0) firstFrames.Add(expected.Count, lastFinal);
+                expected.AddRange(ids);
+                Debug.Log($"[PT-LAG] #{order[i]} lag={lag:F3} signs={string.Join(",",ids)}");
+            }
+            void OnSign(string id)
+            {
+                float now = Time.realtimeSinceStartup;
+                if (id == null)
+                {
+                    transition = observed.Count < expected.Count ? now : -1;
+                    return;
+                }
+                if (transition >= 0) maxGap = Mathf.Max(maxGap, now-transition);
+                transition = -1;
+                if (firstFrames.TryGetValue(observed.Count, out float received))
+                {
+                    waits.Add(now-received);
+                    Debug.Log($"[PT-SIGNS] first={id} wait={now-received:F3}");
+                }
+                observed.Add(id);
             }
             speech.OnFinalResult += OnFinal;
+            signs.OnSign += OnSign;
             while (Time.realtimeSinceStartup-started < stream.length)
             {
                 engine.FeedReplay(Math.Min(stream.samples,(int)((Time.realtimeSinceStartup-started)*Hz)));
@@ -86,10 +112,19 @@ namespace Panacea.GTM300
             while (engine.HasPendingAudio && Time.realtimeSinceStartup-started < stream.length+12) yield return null;
             speech.OnFinalResult -= OnFinal;
             engine.EndCapture();
+            float deadline = Time.realtimeSinceStartup + 25;
+            while (signs.Busy && Time.realtimeSinceStartup < deadline) yield return null;
+            signs.OnSign -= OnSign;
+            bool played = !signs.Busy && signs.Failed == 0 && signs.Superseded == 0 &&
+                signs.Completed == expected.Count && observed.SequenceEqual(expected) && waits.Count == firstFrames.Count;
+            Debug.Log($"[PT-SIGNS] success={played} selected={expected.Count} started={observed.Count} completed={signs.Completed} " +
+                      $"failed={signs.Failed} superseded={signs.Superseded} maxGap={maxGap:F3} " +
+                      $"meanWait={waits.DefaultIfEmpty().Average():F3} maxWait={waits.DefaultIfEmpty().Max():F3} " +
+                      $"drain={Time.realtimeSinceStartup-lastFinal:F3} sequence={string.Join(",",observed)}");
             bool ok = latency.Count == order.Length && extra == 0 && latency.All(x=>x >= 0) && matches >= 9;
             Debug.Log($"[PT-LAG] gapMs={gapFrames*1000/Hz} success={ok} results={latency.Count} extra={extra} match={matches}/{order.Length} " +
                       $"mean={latency.DefaultIfEmpty().Average():F3} max={latency.DefaultIfEmpty().Max():F3}");
-            Application.Quit(ok ? 0 : 5);
+            Application.Quit(ok && played ? 0 : 5);
         }
     }
 }

@@ -66,7 +66,12 @@ namespace Panacea.GTM300
             if (speech == null || signs == null) { Debug.LogError("[PT-TEST] scene missing"); Application.Quit(2); yield break; }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtLatency") >= 0)
             {
-                yield return GTM300PtLatency.Run(speech, folder);
+                yield return GTM300PtLatency.Run(speech, signs, folder);
+                yield break;
+            }
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtQueue") >= 0)
+            {
+                yield return TestQueue(speech, signs);
                 yield break;
             }
             yield return Capture(Path.Combine(folder, "idle.png"));
@@ -95,10 +100,9 @@ namespace Panacea.GTM300
             int shots = 0;
             while (signs.Busy && Time.realtimeSinceStartup < limit)
             {
-                if (observed.Count > shots)
+                if (observed.Count > shots && signs.Progress >= .45)
                 {
                     shots = observed.Count;
-                    yield return new WaitForSecondsRealtime(1.6f);
                     yield return Capture(Path.Combine(folder, "word" + shots + ".png"));
                 }
                 yield return null;
@@ -128,6 +132,70 @@ namespace Panacea.GTM300
                 yield return TestDemos(speech, signs);
             yield return new WaitForSecondsRealtime(.5f);
             Application.Quit(ok && demosPassed ? 0 : 3);
+        }
+
+        private IEnumerator TestQueue(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        {
+            var seen = new List<string>();
+            void Record(string id) { if (id != null) seen.Add(id); }
+            signs.OnSign += Record;
+            bool ok = true;
+            int completed = signs.Completed;
+            IEnumerator WaitForFrame()
+            {
+                float limit = Time.realtimeSinceStartup + 4;
+                while (signs.Progress < .15 && Time.realtimeSinceStartup < limit) yield return null;
+                ok &= signs.CurrentId != null;
+            }
+            IEnumerator Check(string test, string expected, int count)
+            {
+                float limit = Time.realtimeSinceStartup + 20;
+                while (signs.Busy && Time.realtimeSinceStartup < limit) yield return null;
+                string actual = string.Join(",", seen);
+                bool pass = !signs.Busy && signs.CurrentId == null && signs.Failed == 0 &&
+                    actual == expected && signs.Completed - completed == count;
+                Debug.Log($"[PT-QUEUE] {test} ok={pass} sequence={actual}");
+                ok &= pass;
+                seen.Clear();
+                completed = signs.Completed;
+            }
+
+            speech.ShowExample(3);
+            yield return WaitForFrame();
+            speech.ShowExample(13); // caption only
+            ok &= signs.CurrentId == "67" && speech.captionText.text == GTM300PtLexicon.Phrases[12];
+            speech.ShowExample(4);
+            ok &= signs.CurrentResult?.SourceText == GTM300PtLexicon.Phrases[2] &&
+                speech.captionText.text == GTM300PtLexicon.Phrases[3];
+            yield return Check("overlap", "67,55,69,57,46", 5);
+
+            speech.ShowExample(3);
+            yield return WaitForFrame();
+            speech.ShowExample(4);
+            speech.ShowExample(19); // interrupt both decoders
+            yield return Check("stop", "67,75,12", 2);
+
+            speech.ShowExample(1);
+            yield return WaitForFrame();
+            speech.ShowExample(3);
+            yield return null; // the oldest waiting sentence is already being prepared
+            speech.ShowExample(4);
+            speech.ShowExample(7);
+            yield return Check("overload", "49,57,46,30,40", 5);
+            ok &= signs.Superseded == 3;
+
+            speech.ShowExample(3);
+            yield return WaitForFrame();
+            speech.ShowExample(4);
+            speech.ResetCaption();
+            ok &= !signs.Busy;
+            speech.ShowExample(7);
+            speech.PublishOfflineResult("앉지 마세요");
+            yield return new WaitForSecondsRealtime(.4f);
+            yield return Check("reset-negation", "67", 0);
+            signs.OnSign -= Record;
+            Debug.Log($"[PT-QUEUE] success={ok}");
+            Application.Quit(ok ? 0 : 6);
         }
 
         private IEnumerator TestDemos(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
