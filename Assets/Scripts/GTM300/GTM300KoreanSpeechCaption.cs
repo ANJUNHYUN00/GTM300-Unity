@@ -1,15 +1,6 @@
-// -----------------------------------------------------------------------------
-//  GTM300KoreanSpeechCaption.cs
-//  Windows 내장 받아쓰기(DictationRecognizer)로 한국어 발화를 자막에 표시합니다.
-//
-//  - Space를 누르고 있는 동안 듣습니다.
-//  - 노트북 화면의 [듣기 시작/중지] 버튼과 테스트 자막 버튼을 사용할 수 있습니다.
-//  - 음성은 앱 밖으로 전송하거나 파일로 저장하지 않습니다.
-//
-//  Windows 설정 > 개인 정보 및 보안 > 음성에서 온라인 음성 인식이 허용되어야 하며,
-//  한국어 음성 인식 기능이 설치되어 있어야 합니다.
-// -----------------------------------------------------------------------------
+// 오프라인 한국어 자막. 확정 발화에만 PT 키워드와 수어를 연결합니다.
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -24,19 +15,23 @@ namespace Panacea.GTM300
         [Header("Caption")]
         [Tooltip("비우면 PhotoAvatar 씬의 Caption 하위 Text를 자동으로 찾습니다.")]
         public Text captionText;
-        [TextArea] public string waitingCaption = "버튼을 누르고 말씀해 주세요.";
-        [Tooltip("자막에 테두리를 넣어 밝은 배경에서도 읽기 쉽게 만듭니다.")]
-        public bool improveCaptionReadability = true;
-        [Tooltip("자막 뒤에 반투명 배경 카드를 표시해 글래스 화면에서 대비를 높입니다.")]
-        public bool useCaptionBackdrop = true;
-        public Color captionBackdropColor = new Color(0.02f, 0.04f, 0.08f, 0.72f);
+        [TextArea] public string waitingCaption = "말씀해 주세요";
+        private GTM300GlassHud hud;
+        private string previousFinal = "";
+        private int nextDemo;
 
         [Header("Push To Talk")]
         [Tooltip("이 키를 누르고 있는 동안만 듣습니다.")]
         public KeyCode pushToTalkKey = KeyCode.Space;
         [Range(3f, 20f)] public float initialSilenceTimeoutSeconds = 8f;
         [Range(2f, 12f)] public float autoSilenceTimeoutSeconds = 4f;
-        public bool showDesktopControl = true;
+        public bool showDesktopControl = false;
+
+        [Header("Recognition Backend")]
+        [Tooltip("Windows 기본 받아쓰기 대신 프로젝트 내부의 오프라인 Whisper를 사용합니다.")]
+        public bool useOfflineWhisper = true;
+        [Tooltip("비우면 같은 컨트롤러 오브젝트에서 자동으로 찾습니다.")]
+        public GTM300OfflineWhisperStt offlineWhisper;
 
         [Header("Preferred Glasses Microphone")]
         [Tooltip("Windows에 표시되는 글래스 마이크 이름입니다. 정확한 이름을 알면 여기에 입력하세요.")]
@@ -44,11 +39,11 @@ namespace Panacea.GTM300
         [Tooltip("정확한 이름이 없을 때 글래스 마이크 후보를 찾는 키워드입니다.")]
         public string[] preferredMicrophoneKeywords = { "GTM", "PANACEA", "USB Audio", "USB PnP" };
         [Tooltip("켜면 글래스 마이크 후보가 감지되지 않을 때 음성 인식을 시작하지 않습니다. Windows 기본 입력도 글래스 마이크로 설정해야 합니다.")]
-        public bool requireGlassesMicrophone = true;
+        public bool requireGlassesMicrophone = false;
 
         [Header("Test Mode")]
         [Tooltip("마이크 없이도 자막 배치와 다음 단계 연결을 확인할 수 있습니다.")]
-        public bool showTestControls = true;
+        public bool showTestControls = false;
         public bool publishTestResults = true;
 
         [Header("Result Pipeline")]
@@ -59,7 +54,7 @@ namespace Panacea.GTM300
         public string LastRecognizedText { get; private set; } = "";
         public string StatusMessage { get; private set; } = "준비 중";
         public string PreferredMicrophoneDevice { get; private set; } = "";
-        public bool IsRecognizerReady => initialized;
+        public bool IsRecognizerReady => initialized || IsOfflineWhisperReady;
         public bool IsGlassesMicrophoneDetected => !string.IsNullOrEmpty(PreferredMicrophoneDevice);
 
         /// <summary>최종 인식 문장이 나왔을 때 호출됩니다. 이후 응답/TTS 단계의 연결점입니다.</summary>
@@ -69,35 +64,11 @@ namespace Panacea.GTM300
         private DictationRecognizer recognizer;
 #endif
         private bool initialized;
+        private bool runtimeInitialized;
         private string displayedText = "";
         private GUISkin desktopSkin;
-
-        private static readonly string[] TestPhrases =
-        {
-            "안녕하세요. 무엇을 도와드릴까요?",
-            "오늘 오후 두 시에 회의가 있습니다.",
-            "환자 상태를 확인해 주세요.",
-            "약물 복용 시간을 알려 주세요.",
-            "내일 오전 열 시에 진료가 있습니다.",
-            "회의실 위치를 다시 안내해 주세요.",
-            "혈압 수치를 기록해 주세요.",
-            "검사 결과를 확인하고 싶습니다.",
-            "보호자에게 연락해 주세요.",
-            "응급 상황이 발생했습니다.",
-            "체온과 맥박을 측정해 주세요.",
-            "다음 예약 일정을 알려 주세요.",
-            "처방전을 다시 확인해 주세요.",
-            "현재 위치에서 길을 안내해 주세요.",
-            "안전 장비를 점검해 주세요.",
-            "작업 순서를 다시 설명해 주세요.",
-            "오류 메시지를 확인해 주세요.",
-            "필요한 도구를 가져다 주세요.",
-            "글래스 배터리 상태를 확인해 주세요.",
-            "이 문장은 조금 더 길어서 자막 줄바꿈과 가독성을 확인합니다.",
-        };
-
-        /// <summary>키워드 검증과 런타임 F6 테스트가 공유하는 기본 발화입니다.</summary>
-        public static System.Collections.Generic.IReadOnlyList<string> DefaultTestPhrases => TestPhrases;
+        private GTM300KoreanKeywordExtractor keywordExtractor;
+        public static IReadOnlyList<string> DefaultTestPhrases => GTM300PtLexicon.Phrases;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AttachToPhotoAvatarScene()
@@ -108,58 +79,91 @@ namespace Panacea.GTM300
 
             var host = GameObject.Find("GTM300Controller");
             if (host == null) host = new GameObject("GTM300VoiceCaptionController");
+            var offline = host.GetComponent<GTM300OfflineWhisperStt>();
+            if (offline == null) offline = host.AddComponent<GTM300OfflineWhisperStt>();
 
-            var router = host.GetComponent<GTM300SpeechResultRouter>();
-            if (router == null) router = host.AddComponent<GTM300SpeechResultRouter>();
-            if (host.GetComponent<GTM300KoreanKeywordExtractor>() == null)
-                host.AddComponent<GTM300KoreanKeywordExtractor>();
-            if (host.GetComponent<GTM300LocalResponseProvider>() == null)
-                host.AddComponent<GTM300LocalResponseProvider>();
-            if (host.GetComponent<GTM300WindowsTextToSpeech>() == null)
-                host.AddComponent<GTM300WindowsTextToSpeech>();
-            if (host.GetComponent<GTM300SystemStatusPanel>() == null)
-                host.AddComponent<GTM300SystemStatusPanel>();
-
-            // 이전 버전에서 생성한 씬에도 새 키워드 추출기를 연결합니다.
-            // 이미 음성 자막이 있더라도 여기서 끝내면 안 됩니다.
             var existing = host.GetComponent<GTM300KoreanSpeechCaption>();
             if (existing != null)
             {
-                existing.resultRouter = router;
                 if (existing.captionText == null)
                     existing.captionText = caption.GetComponentInChildren<Text>(true);
+                existing.offlineWhisper = offline;
+                offline.speechCaption = existing;
+                existing.InitializeRuntime();
                 return;
             }
 
             var component = host.AddComponent<GTM300KoreanSpeechCaption>();
             component.captionText = caption.GetComponentInChildren<Text>(true);
-            component.resultRouter = router;
+            component.offlineWhisper = offline;
+            offline.speechCaption = component;
         }
 
-        private void Awake()
+        private void Awake() => InitializeRuntime();
+
+        /// <summary>
+        /// 씬 자동 부착과 런타임 조정 패널 양쪽에서 호출할 수 있는 초기화 진입점입니다.
+        /// 한 번만 실행되므로 중복 호출해도 안전합니다.
+        /// </summary>
+        public void InitializeRuntime()
         {
+            if (runtimeInitialized) return;
+            runtimeInitialized = true;
+
             ResolveCaption();
             ResolveRouter();
-            ConfigureCaptionPresentation();
+            if (captionText != null)
+            {
+                hud = gameObject.AddComponent<GTM300GlassHud>();
+                hud.Build(captionText, GameObject.Find("PhotoAvatar")?.GetComponent<RectTransform>());
+            }
             FindPreferredMicrophone();
+            ResolveOfflineWhisper();
+
+            if (useOfflineWhisper)
+            {
+                StatusMessage = IsOfflineWhisperReady
+                    ? offlineWhisper.StatusMessage
+                    : "오프라인 Whisper 준비 파일을 찾지 못했습니다.";
+                SetCaption(IsOfflineWhisperReady ? "말씀해 주세요" : StatusMessage, IsOfflineWhisperReady ? CaptionVisualState.Waiting : CaptionVisualState.Error);
+                Debug.Log("[GTM300-STT] " + StatusMessage);
+                return;
+            }
+
             InitializeRecognizer();
         }
 
         private void Update()
         {
-            if (!initialized) return;
-
-            if (Input.GetKeyDown(pushToTalkKey)) BeginListening();
-            if (Input.GetKeyUp(pushToTalkKey)) EndListening();
+            if (!useOfflineWhisper || offlineWhisper == null || !offlineWhisper.automaticListening)
+            {
+                if (Input.GetKeyDown(pushToTalkKey)) BeginListening();
+                if (Input.GetKeyUp(pushToTalkKey)) EndListening();
+            }
             if (Input.GetKeyDown(KeyCode.F5)) RefreshMicrophoneStatus();
-            if (showTestControls && Input.GetKeyDown(KeyCode.F6)) ShowNextTestPhrase();
-            if (showTestControls && Input.GetKeyDown(KeyCode.F7)) ResetCaption();
+            if (Input.GetKeyDown(KeyCode.F6)) ShowNextTestPhrase();
+            if (Input.GetKeyDown(KeyCode.F7)) ResetCaption();
         }
 
         /// <summary>UI 버튼이나 향후 글래스 입력 버튼에서 호출합니다.</summary>
         public void BeginListening()
         {
-            if (!initialized || IsListening) return;
+            if (IsListening) return;
+
+            ResolveOfflineWhisper();
+            if (useOfflineWhisper)
+            {
+                if (!IsOfflineWhisperReady)
+                {
+                    ReportOfflineError("오프라인 Whisper 준비 파일을 찾지 못했습니다.");
+                    return;
+                }
+
+                IsListening = offlineWhisper.BeginCapture();
+                return;
+            }
+
+            if (!initialized) return;
 
             FindPreferredMicrophone();
             if (requireGlassesMicrophone && !IsGlassesMicrophoneDetected)
@@ -193,6 +197,13 @@ namespace Panacea.GTM300
         public void EndListening()
         {
             if (!IsListening) return;
+
+            if (useOfflineWhisper && IsOfflineWhisperReady)
+            {
+                IsListening = false;
+                offlineWhisper.EndCapture();
+                return;
+            }
 
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             try
@@ -256,16 +267,7 @@ namespace Panacea.GTM300
 
         private void OnResult(string text, ConfidenceLevel confidence)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
-
-            LastRecognizedText = text.Trim();
-            StatusMessage = "인식 완료";
-            Debug.Log($"[GTM300-STT] 결과 ({confidence}): {LastRecognizedText}");
-            OnFinalResult?.Invoke(LastRecognizedText);
-            resultRouter?.Publish(LastRecognizedText, GTM300SpeechResultSource.Dictation);
-            // 수신기가 키워드를 계산한 뒤 렌더링해야 이전 결과가 잠시 보이거나
-            // GTM300RuntimeTuner가 설정한 상태 헤더가 사라지지 않습니다.
-            SetCaption(LastRecognizedText, CaptionVisualState.Final);
+            PublishRecognizedText(text, "Windows 받아쓰기", confidence.ToString());
         }
 
         private void OnComplete(DictationCompletionCause cause)
@@ -296,15 +298,95 @@ namespace Panacea.GTM300
 
         private void ResolveCaption()
         {
-            if (captionText != null) return;
-            var caption = GameObject.Find("Caption");
-            if (caption != null) captionText = caption.GetComponentInChildren<Text>(true);
+            if (captionText == null)
+            {
+                var caption = GameObject.Find("Caption");
+                if (caption != null) captionText = caption.GetComponentInChildren<Text>(true);
+            }
         }
 
         private void ResolveRouter()
         {
             if (resultRouter == null) resultRouter = GetComponent<GTM300SpeechResultRouter>();
             if (resultRouter == null) resultRouter = gameObject.AddComponent<GTM300SpeechResultRouter>();
+
+            // 문장마다 최대 3개 키워드를 자동 추출해 표시 모드/향후 아바타 동작에서 사용합니다.
+            keywordExtractor = GetComponent<GTM300KoreanKeywordExtractor>();
+            if (keywordExtractor == null) keywordExtractor = gameObject.AddComponent<GTM300KoreanKeywordExtractor>();
+            keywordExtractor.OnKeywordsExtracted -= OnKeywordsExtracted;
+            keywordExtractor.OnKeywordsExtracted += OnKeywordsExtracted;
+        }
+
+        private void OnKeywordsExtracted(GTM300KeywordResult result) => hud?.Keywords(result);
+
+        private void ResolveOfflineWhisper()
+        {
+            if (offlineWhisper == null)
+                offlineWhisper = GetComponent<GTM300OfflineWhisperStt>();
+
+            // 기존 씬에는 이 컴포넌트가 저장되어 있지 않을 수 있습니다.
+            // 노트북 기본 마이크 테스트에서는 실행 시 자동으로 보완합니다.
+            if (offlineWhisper == null && useOfflineWhisper)
+                offlineWhisper = gameObject.AddComponent<GTM300OfflineWhisperStt>();
+
+            if (offlineWhisper != null && offlineWhisper.speechCaption == null)
+                offlineWhisper.speechCaption = this;
+        }
+
+        private bool IsOfflineWhisperReady => offlineWhisper != null && offlineWhisper.IsReady;
+
+        /// <summary>로컬 Whisper가 녹음 중일 때 자막에 상태를 표시합니다.</summary>
+        public void ReportOfflineListening(string message)
+        {
+            StatusMessage = message;
+            IsListening = true;
+            if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Listening);
+        }
+
+        public void ReportOfflineTranscribing(string message)
+        {
+            StatusMessage = message;
+            if (string.IsNullOrEmpty(LastRecognizedText) && displayedText == "말씀해 주세요")
+                SetCaption("인식 중…", CaptionVisualState.Listening);
+        }
+
+        public void ReportOfflinePartial(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            StatusMessage = "말하는 중…";
+            hud?.Display(text.Trim(), LastRecognizedText, true, false);
+        }
+
+        public void RestoreFinal()
+        {
+            if (string.IsNullOrEmpty(LastRecognizedText)) SetCaption("말씀해 주세요", CaptionVisualState.Listening);
+            else SetCaption(LastRecognizedText, CaptionVisualState.Final);
+        }
+
+        /// <summary>로컬 Whisper 인식 결과를 기존 자막 흐름으로 전달합니다.</summary>
+        public void PublishOfflineResult(string text) =>
+            PublishRecognizedText(text, "오프라인 Whisper", "local", offlineWhisper != null && offlineWhisper.IsContinuousMode);
+
+        /// <summary>로컬 Whisper 실행 오류를 자막과 Console에 표시합니다.</summary>
+        public void ReportOfflineError(string message)
+        {
+            IsListening = offlineWhisper != null && offlineWhisper.IsRecording;
+            StatusMessage = message;
+            SetCaption(message, CaptionVisualState.Error);
+            Debug.LogError("[GTM300-WHISPER] " + message);
+        }
+
+        private void PublishRecognizedText(string text, string engine, string detail, bool appendToRecentLines = false)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+
+            previousFinal = appendToRecentLines ? LastRecognizedText : "";
+            LastRecognizedText = text.Trim();
+            StatusMessage = "인식 완료";
+            Debug.Log($"[GTM300-STT] {engine}/{detail}");
+            OnFinalResult?.Invoke(LastRecognizedText);
+            resultRouter?.Publish(LastRecognizedText, GTM300SpeechResultSource.Dictation);
+            SetCaption(LastRecognizedText, CaptionVisualState.Final);
         }
 
         /// <summary>
@@ -363,119 +445,43 @@ namespace Panacea.GTM300
             return false;
         }
 
-        private void ConfigureCaptionPresentation()
-        {
-            if (!improveCaptionReadability || captionText == null) return;
-
-            captionText.alignment = TextAnchor.MiddleCenter;
-            captionText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            captionText.verticalOverflow = VerticalWrapMode.Overflow;
-            captionText.supportRichText = true;
-
-            var outline = captionText.GetComponent<Outline>();
-            if (outline == null) outline = captionText.gameObject.AddComponent<Outline>();
-            outline.effectColor = new Color(0f, 0f, 0f, 0.9f);
-            outline.effectDistance = new Vector2(2f, -2f);
-
-            var shadow = captionText.GetComponent<Shadow>();
-            if (shadow == null) shadow = captionText.gameObject.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
-            shadow.effectDistance = new Vector2(0f, -3f);
-
-            var panel = captionText.transform.parent;
-            if (panel == null) return;
-
-            var backdrop = panel.GetComponent<Image>();
-            if (useCaptionBackdrop)
-            {
-                if (backdrop == null) backdrop = panel.gameObject.AddComponent<Image>();
-                backdrop.color = captionBackdropColor;
-                backdrop.raycastTarget = false;
-                backdrop.enabled = true;
-            }
-            else if (backdrop != null)
-            {
-                backdrop.enabled = false;
-            }
-        }
-
         private enum CaptionVisualState { Waiting, Listening, Final, Error, Test }
 
         private void SetCaption(string text, CaptionVisualState state)
         {
             displayedText = text;
-            if (captionText == null) return;
-
-            captionText.color = CaptionColor(state);
-            string header = CaptionHeader(state);
-            var tuner = FindObjectOfType<GTM300RuntimeTuner>();
-            string body = tuner != null && tuner.IsKeywordCaptionMode
-                ? tuner.CaptionDisplayText
-                : text;
-            captionText.text = $"<size=24>{header}</size>\n{body}";
-            ApplyCaptionStateColor(state);
-        }
-
-        private void ApplyCaptionStateColor(CaptionVisualState state)
-        {
-            if (!useCaptionBackdrop || captionText == null || captionText.transform.parent == null) return;
-
-            var backdrop = captionText.transform.parent.GetComponent<Image>();
-            if (backdrop == null || !backdrop.enabled) return;
-
-            Color emphasis;
-            switch (state)
-            {
-                case CaptionVisualState.Listening: emphasis = new Color(0.08f, 0.45f, 0.62f, captionBackdropColor.a); break;
-                case CaptionVisualState.Error:     emphasis = new Color(0.55f, 0.16f, 0.12f, captionBackdropColor.a); break;
-                case CaptionVisualState.Test:      emphasis = new Color(0.27f, 0.16f, 0.52f, captionBackdropColor.a); break;
-                case CaptionVisualState.Final:     emphasis = new Color(0.08f, 0.32f, 0.38f, captionBackdropColor.a); break;
-                default:                           emphasis = captionBackdropColor; break;
-            }
-
-            backdrop.color = Color.Lerp(captionBackdropColor, emphasis, 0.55f);
-        }
-
-        private static Color CaptionColor(CaptionVisualState state)
-        {
-            switch (state)
-            {
-                case CaptionVisualState.Listening: return new Color(0.45f, 0.95f, 1f);
-                case CaptionVisualState.Error: return new Color(1f, 0.55f, 0.42f);
-                case CaptionVisualState.Test: return new Color(0.82f, 0.76f, 1f);
-                default: return Color.white;
-            }
-        }
-
-        private static string CaptionHeader(CaptionVisualState state)
-        {
-            switch (state)
-            {
-                case CaptionVisualState.Listening: return "● 듣는 중";
-                case CaptionVisualState.Final: return "✓ 인식된 말";
-                case CaptionVisualState.Error: return "! 음성 인식 오류";
-                case CaptionVisualState.Test: return "◆ 테스트 자막";
-                default: return "● 음성 자막";
-            }
+            if (hud != null)
+                hud.Display(text, state == CaptionVisualState.Final ? previousFinal : "",
+                    state == CaptionVisualState.Waiting || state == CaptionVisualState.Listening,
+                    state == CaptionVisualState.Error);
+            else if (captionText != null) captionText.text = text;
         }
 
         private void ShowNextTestPhrase()
         {
-            int next = Array.IndexOf(TestPhrases, displayedText) + 1;
-            if (next >= TestPhrases.Length) next = 0;
-            string text = TestPhrases[next];
+            var order = GTM300PtLexicon.DemoOrder;
+            ShowExample(order[nextDemo++ % order.Length]);
+        }
+
+        public void ShowExample(int number)
+        {
+            if (number < 1 || number > GTM300PtLexicon.Phrases.Length) return;
+            offlineWhisper?.DiscardPending();
+            string text = GTM300PtLexicon.Phrases[number-1];
             LastRecognizedText = text;
-            StatusMessage = "테스트 자막 표시 중";
+            previousFinal = "";
+            StatusMessage = $"PT 예시 {number}";
             if (publishTestResults) resultRouter?.Publish(text, GTM300SpeechResultSource.Test);
-            // Publish가 키워드 추출까지 끝낸 다음 최신 표시값으로 다시 그립니다.
             SetCaption(text, CaptionVisualState.Test);
         }
 
-        private void ResetCaption()
+        public void ResetCaption()
         {
-            LastRecognizedText = "";
-            StatusMessage = "준비됨 — Space를 누르고 말씀해 주세요.";
-            SetCaption(waitingCaption, CaptionVisualState.Waiting);
+            offlineWhisper?.DiscardPending();
+            LastRecognizedText = previousFinal = "";
+            hud?.Keywords(null);
+            StatusMessage = "준비됨";
+            SetCaption(useOfflineWhisper ? "말씀해 주세요" : waitingCaption, CaptionVisualState.Waiting);
         }
 
         private void OnGUI()
@@ -532,6 +538,8 @@ namespace Panacea.GTM300
 
         private void OnDestroy()
         {
+            if (keywordExtractor != null)
+                keywordExtractor.OnKeywordsExtracted -= OnKeywordsExtracted;
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             if (recognizer == null) return;
             recognizer.DictationHypothesis -= OnHypothesis;

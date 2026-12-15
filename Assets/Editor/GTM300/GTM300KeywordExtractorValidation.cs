@@ -17,9 +17,10 @@ namespace Panacea.GTM300.EditorTools
             report.AppendLine("[GTM300-KEYWORD] 기본 발화 검증 시작");
 
             var phrases = GTM300KoreanSpeechCaption.DefaultTestPhrases;
+            var pt = new GTM300PtLexicon(Application.streamingAssetsPath);
             for (int i = 0; i < phrases.Count; i++)
             {
-                var result = GTM300KoreanKeywordExtractor.Extract(phrases[i]);
+                var result = pt.Match(phrases[i]) ?? GTM300KoreanKeywordExtractor.Extract(phrases[i]);
                 string keywords = string.IsNullOrEmpty(result.DisplayText) ? "(추출 없음)" : result.DisplayText;
                 report.AppendLine($"{i + 1:00}. 원문: {phrases[i]}");
                 report.AppendLine($"    키워드: {keywords}");

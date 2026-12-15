@@ -69,6 +69,15 @@ namespace Panacea.GTM300
             }
 
             DisableCameraBackground();
+            // This head-locked scene does not start the RGB tracker. Its inactive camera
+            // projection would otherwise replace the desktop camera matrix every frame.
+            if (cameraRig != null && GetComponent<GTM300RuntimeTuner>() != null)
+            {
+                var manager = cameraRig.GetComponent("ARManager") as Behaviour;
+                if (manager != null) manager.enabled = false;
+                var view = cameraRig.GetComponent<Camera>();
+                if (view != null) view.ResetProjectionMatrix();
+            }
             SetupWearableEyeIfOptical();
 
             Debug.Log($"[GTM300-IMU] 시작. mode={mode} rig={(cameraRig != null ? cameraRig.name : "없음")} " +
@@ -76,20 +85,39 @@ namespace Panacea.GTM300
         }
 
         // ---------------------------------------------------------------------
-        private static void ActivateGlassesDisplay()
-        {
-            if (Application.isEditor) return;
+        private int glassesDisplay;
 
-            // ※ MAXST 샘플의 버그(Length > 0 인데 [1] 접근)를 피해 안전하게 검사합니다.
-            if (Display.displays.Length > 1 && !Display.displays[1].active)
+        private void ActivateGlassesDisplay()
+        {
+            if (GTM300PtSmoke.Requested)
             {
-                Display.displays[1].Activate();
-                Debug.Log("[GTM300-IMU] Display 1(글래스) 활성화");
+                glassesDisplay = Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtEye") >= 0 ? 1 : 0;
+                return;
             }
-            else if (Display.displays.Length <= 1)
+            int count = Display.displays.Length;
+            glassesDisplay = count > 1 || Application.isEditor ? 1 : 0;
+            string[] args = Environment.GetCommandLineArgs();
+            int index = Array.IndexOf(args, "-gtmDisplay");
+            if (index >= 0)
             {
-                Debug.LogWarning("[GTM300-IMU] 디스플레이가 1개뿐입니다. 글래스 연결을 확인하세요.");
+                if (index+1 >= args.Length || !int.TryParse(args[index+1], out glassesDisplay) ||
+                    glassesDisplay < 0 || glassesDisplay >= count) glassesDisplay = 0;
             }
+            else if (count > 2)
+            {
+                // When there are multiple secondary displays, only pick a unique GTM resolution.
+                glassesDisplay = 0;
+                for (int i = 1; i < count; i++)
+                {
+                    var screen = Display.displays[i];
+                    if (screen.systemHeight != 1080 || (screen.systemWidth != 1920 && screen.systemWidth != 3840)) continue;
+                    if (glassesDisplay > 0) { glassesDisplay = 0; break; }
+                    glassesDisplay = i;
+                }
+            }
+            if (!Application.isEditor && glassesDisplay > 0 && !Display.displays[glassesDisplay].active)
+                Display.displays[glassesDisplay].Activate();
+            Debug.Log("[GTM300-IMU] Output " + glassesDisplay);
         }
 
         /// <summary>카메라 영상을 아예 쓰지 않도록 배경 렌더러를 끕니다.</summary>
@@ -108,6 +136,7 @@ namespace Panacea.GTM300
         /// <summary>Optical See-Through 면 좌/우 눈 카메라를 구성합니다.</summary>
         private void SetupWearableEyeIfOptical()
         {
+            if (glassesDisplay == 0) return;
             try
             {
                 var cfgType = FindType("AbstractConfigurationScriptableObject");
@@ -130,6 +159,8 @@ namespace Panacea.GTM300
                                  ?.Invoke(null, null);
                 devType.GetMethod("SetWearableEye", BindingFlags.Public | BindingFlags.Instance)
                        ?.Invoke(dev, new object[] { cameraRig });
+                foreach (var camera in cameraRig.GetComponentsInChildren<Camera>())
+                    if (camera.name == "EyeLeft" || camera.name == "EyeRight") camera.targetDisplay = glassesDisplay;
 
                 Debug.Log("[GTM300-IMU] SetWearableEye 완료 (좌/우 눈 구성)");
 

@@ -1232,6 +1232,13 @@ namespace Panacea.GTM300.EditorTools
             if (defCaption != null) defCaption.vector3Value = captionPos;
             tso.ApplyModifiedPropertiesWithoutUndo();
 
+            // 새로 생성하는 씬에도 오프라인 STT와 자막을 연결한다.
+            var offlineWhisper = controllerGo.AddComponent<GTM300OfflineWhisperStt>();
+            var speechCaption = controllerGo.AddComponent<GTM300KoreanSpeechCaption>();
+            speechCaption.captionText = captionTextComp;
+            speechCaption.offlineWhisper = offlineWhisper;
+            offlineWhisper.speechCaption = speechCaption;
+
             // ----- 저장 + 빌드 등록 -----
             System.IO.Directory.CreateDirectory(SceneFolder);
             string scenePath = $"{SceneFolder}/GTM300_PhotoAvatar.unity";

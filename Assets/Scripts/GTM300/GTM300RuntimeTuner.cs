@@ -27,9 +27,9 @@ namespace Panacea.GTM300
         public float keywordFontScale = 1.35f;
 
         [Header("Defaults")]
-        public Vector3 defaultAvatarPosition  = new Vector3(0f, -0.05f, 1.6f);
-        public Vector3 defaultCaptionPosition = new Vector3(0f, -0.47f, 1.6f);
-        public float   defaultAvatarScale     = 1f;
+        public Vector3 defaultAvatarPosition  = new Vector3(0f, 0.12f, 1.6f);
+        public Vector3 defaultCaptionPosition = new Vector3(0f, -0.62f, 1.6f);
+        public float   defaultAvatarScale     = 1.08f;
         public float   defaultCaptionScale    = 1f;
         public GTM300EyeMode defaultEyeMode       = GTM300EyeMode.LeftOnly;
         public ComponentMode defaultComponentMode = ComponentMode.AvatarAndCaption;
@@ -45,15 +45,15 @@ namespace Panacea.GTM300
         [Header("Glasses Viewport Layout")]
         [Tooltip("안경 화면 가장자리에서 띄울 안전 여백(0~0.5)입니다.")]
         [Range(0f, 0.45f)] public float viewportHorizontalPadding = 0.10f;
-        [Range(0f, 1f)] public float avatarViewportCenterY = 0.40f;
+        [Range(0f, 1f)] public float avatarViewportCenterY = 0.66f;
         [Range(0.01f, 0.20f)] public float avatarViewportStep = 0.10f;
-        [Range(0.02f, 0.40f)] public float captionViewportGap = 0.15f;
+        [Range(0.02f, 0.60f)] public float captionViewportGap = 0.42f;
         [Range(0.01f, 0.10f)] public float captionViewportGapStep = 0.03f;
         [Tooltip("크기 1단계의 배율 변화량입니다. 가운데는 기본 크기입니다.")]
         public float scaleStep = 0.15f;
 
         [Header("Panel")]
-        public bool showPanel = true;
+        public bool showPanel = false;
         // 저시력 사용자도 1080p 화면에서 편하게 읽고 누를 수 있는 크기입니다.
         public Rect windowRect = new Rect(24, 24, 1000, 960);
 
@@ -111,9 +111,28 @@ namespace Panacea.GTM300
 
             Load();
             Apply();
+            EnsureVoicePipeline();
 
             Debug.Log($"[GTM300-TUNER] 시작. 저장 위치: {SavePath}");
             LogState("초기값");
+        }
+
+        /// <summary>
+        /// 사진 아바타 씬의 기존 컨트롤러에서도 음성 기능이 빠지지 않도록 보장합니다.
+        /// GTM300RuntimeTuner는 데모 씬에 저장되어 있으므로 자동 부착 실패의 안전망입니다.
+        /// </summary>
+        private void EnsureVoicePipeline()
+        {
+            var offline = GetComponent<GTM300OfflineWhisperStt>();
+            if (offline == null) offline = gameObject.AddComponent<GTM300OfflineWhisperStt>();
+
+            var speech = GetComponent<GTM300KoreanSpeechCaption>();
+            if (speech == null) speech = gameObject.AddComponent<GTM300KoreanSpeechCaption>();
+            if (speech.captionText == null) speech.captionText = captionText;
+            speech.offlineWhisper = offline;
+            offline.speechCaption = speech;
+            speech.enabled = true;
+            speech.InitializeRuntime();
         }
 
         // =====================================================================
@@ -121,11 +140,11 @@ namespace Panacea.GTM300
         // =====================================================================
         private void Update()
         {
-            if (!eyeApplied) ApplyEyeMode();   // 눈 카메라는 SetWearableEye 이후에 생깁니다
+            if (!eyeApplied && Time.frameCount % 30 == 0) ApplyEyeMode();   // 눈 카메라는 SetWearableEye 이후에 생깁니다
 
             // IMU 컨트롤러가 EyeLeft/EyeRight를 Start()에서 만들 수 있으므로,
             // 생성 직후 실제 글래스 투영 기준으로 반드시 한 번 다시 배치합니다.
-            if (!viewportLayoutAppliedAfterEyeCreation && HasActiveEyeCamera())
+            if (!viewportLayoutAppliedAfterEyeCreation && (HasActiveEyeCamera() || Time.frameCount > 15))
             {
                 Apply();
                 viewportLayoutAppliedAfterEyeCreation = true;
@@ -195,25 +214,30 @@ namespace Panacea.GTM300
 
         private void SyncValuesFromLevels()
         {
-            captionHorizontalLevel = avatarHorizontalLevel;
-
             var layoutCamera = FindGlassesLayoutCamera();
             if (layoutCamera != null && avatarObject != null && captionObject != null)
             {
-                // GTM300의 실제 EyeLeft 보정 투영을 사용합니다.
-                // 그래서 1=좌측 안전 끝, 3=정중앙, 5=우측 안전 끝이 됩니다.
-                float x = Mathf.Lerp(viewportHorizontalPadding, 1f - viewportHorizontalPadding,
-                                     avatarHorizontalLevel / 4f);
-                float avatarY = Mathf.Clamp01(avatarViewportCenterY +
-                                               (avatarVerticalLevel - 2) * avatarViewportStep);
-                float gap = captionViewportGap +
-                            (captionVerticalLevel - 2) * captionViewportGapStep;
-                float captionY = Mathf.Clamp01(avatarY - Mathf.Max(0.04f, gap));
-
-                avatarPos = LocalPointAtViewport(avatarObject.parent, layoutCamera, x, avatarY,
-                                                 defaultAvatarPosition.z);
-                captionPos = LocalPointAtViewport(captionObject.parent, layoutCamera, x, captionY,
-                                                  defaultCaptionPosition.z);
+                // Size the two world-space canvases against the calibrated projection.
+                float height = Vector3.Distance(layoutCamera.ViewportToWorldPoint(new Vector3(.5f, 1, defaultAvatarPosition.z)),
+                                                layoutCamera.ViewportToWorldPoint(new Vector3(.5f, 0, defaultAvatarPosition.z)));
+                float width = Vector3.Distance(layoutCamera.ViewportToWorldPoint(new Vector3(0, .5f, defaultAvatarPosition.z)),
+                                               layoutCamera.ViewportToWorldPoint(new Vector3(1, .5f, defaultAvatarPosition.z)));
+                float av = Mathf.Min(height*.724f * (1+(avatarSizeLevel-2)*.105f), width*.98f);
+                float cap = Mathf.Min(height*1.02f * (1+(captionSizeLevel-2)*.12f), width*.94f);
+                avatarBaseScale = Vector3.one * (av/864f);
+                captionBaseScale = Vector3.one * (cap/1180f);
+                float avEdge = Mathf.Min(.5f, Mathf.Max(viewportHorizontalPadding, av*.50f/width));
+                float capEdge = Mathf.Min(.5f, cap*.5f/width + .025f);
+                float x = Mathf.Lerp(avEdge, 1-avEdge, avatarHorizontalLevel/4f);
+                float cx = Mathf.Lerp(capEdge, 1-capEdge, captionHorizontalLevel/4f);
+                float ch = cap * 310 / 1180 / height;
+                float cy = Mathf.Clamp(.21f + (captionVerticalLevel-2)*captionViewportGapStep, .045f+ch/2, .4f);
+                float y = Mathf.Clamp(avatarViewportCenterY-.006f + (avatarVerticalLevel-2)*avatarViewportStep*.5f,
+                                      cy+ch/2+av/height*.37f, .98f-av/height*.39f);
+                avatarPos = LocalPointAtViewport(avatarObject.parent,layoutCamera,x,y,defaultAvatarPosition.z);
+                captionPos = LocalPointAtViewport(captionObject.parent,layoutCamera,cx,cy,defaultAvatarPosition.z);
+                avatarScale = captionScale = 1;
+                return;
             }
             else
             {
@@ -243,7 +267,7 @@ namespace Panacea.GTM300
                 var camera = rightEye.GetComponent<Camera>();
                 if (camera != null && camera.enabled) return camera;
             }
-            return Camera.main;
+            return Camera.main ?? GameObject.Find("ARCamera")?.GetComponent<Camera>();
         }
 
         private static bool HasActiveEyeCamera()
@@ -266,7 +290,19 @@ namespace Panacea.GTM300
         // =====================================================================
         private void Apply()
         {
+            ApplyEyeMode();
             SyncValuesFromLevels();
+            var desktop = Camera.main;
+            var eye = FindGlassesLayoutCamera();
+            if (desktop != null && eye != null && eye != desktop)
+            {
+                // Glass calibration compensates for the lens. Keep the PC preview level.
+                desktop.ResetProjectionMatrix();
+                float distance = defaultAvatarPosition.z;
+                float height = Vector3.Distance(eye.ViewportToWorldPoint(new Vector3(.5f,1,distance)),
+                                                eye.ViewportToWorldPoint(new Vector3(.5f,0,distance)));
+                desktop.fieldOfView = 2 * Mathf.Rad2Deg * Mathf.Atan(height/(2*distance));
+            }
 
             if (avatarObject != null)
             {
@@ -286,11 +322,12 @@ namespace Panacea.GTM300
 
             ApplyCaptionContent();
             ApplyComponentMode();
-            ApplyEyeMode();
         }
 
         private void ApplyCaptionContent()
         {
+            var hud = GetComponent<GTM300GlassHud>();
+            if (hud != null) { hud.SetMode(IsKeywordCaptionMode); return; }
             if (captionText == null) return;
             captionText.text = CaptionDisplayText;
             captionText.fontSize = captionMode == CaptionMode.Keywords
@@ -309,9 +346,7 @@ namespace Panacea.GTM300
         public void SetExtractedKeywords(string extractedKeywords, string fallbackSourceText)
         {
             string next = string.IsNullOrWhiteSpace(extractedKeywords) ? fallbackSourceText : extractedKeywords;
-            if (string.IsNullOrWhiteSpace(next)) return;
-
-            keywords = next.Trim();
+            keywords = next?.Trim() ?? "";
             if (IsKeywordCaptionMode) ApplyCaptionContent();
         }
 
@@ -336,7 +371,7 @@ namespace Panacea.GTM300
         {
             var s = new SavedLayout
             {
-                version = 3,
+                version = 4,
                 ax = avatarPos.x,  ay = avatarPos.y,  az = avatarPos.z,  aScale = avatarScale,
                 cx = captionPos.x, cy = captionPos.y, cz = captionPos.z, cScale = captionScale,
                 eyeMode = (int)eyeMode, componentMode = (int)componentMode, captionMode = (int)captionMode,
@@ -407,9 +442,9 @@ namespace Panacea.GTM300
 
             // 1~2 버전은 왼쪽 하단을 원점으로 사용했습니다.
             // 새 안경 화면 좌표 방식에선 의미가 달라 자동 적용하지 않습니다.
-            if (s.version < 3)
+            if (s.version < 4)
             {
-                Debug.Log("[GTM300-TUNER] 이전 레이아웃은 무시하고 새 화면 중앙 기준을 사용합니다.");
+                Debug.Log("[GTM300-TUNER] 이전 레이아웃은 무시하고 아바타 상단·자막 하단 기준을 사용합니다.");
                 return;
             }
 
@@ -475,6 +510,26 @@ namespace Panacea.GTM300
         private void DrawWindow(int id)
         {
             bool changed = false;
+
+            // Game 뷰의 키보드 포커스와 관계없이 노트북 마이크를 시험할 수 있는
+            // 명시적 버튼입니다. Space 홀드 입력과 동일한 음성 파이프라인을 사용합니다.
+            var speech = GetComponent<GTM300KoreanSpeechCaption>();
+            if (speech != null)
+            {
+                bool listening = speech.IsListening;
+                var previousVoiceColor = GUI.backgroundColor;
+                GUI.backgroundColor = listening
+                    ? new Color(0.85f, 0.28f, 0.25f)
+                    : new Color(0.16f, 0.62f, 0.93f);
+                if (GUILayout.Button(listening ? "■ 마이크 중지" : "● 마이크 시작", GUILayout.Height(62)))
+                {
+                    if (listening) speech.EndListening();
+                    else speech.BeginListening();
+                }
+                GUI.backgroundColor = previousVoiceColor;
+                GUILayout.Label(speech.StatusMessage, new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+                GUILayout.Space(14);
+            }
 
             GUILayout.Label("무엇을 표시할까요?", SectionStyle());
             GUILayout.BeginHorizontal();

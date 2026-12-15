@@ -1,0 +1,36 @@
+# Replay Korean synthetic PT samples through the Windows player without opening a microphone.
+param([string]$Build = 'Build/GTM300_PT', [switch]$Fast)
+$ErrorActionPreference = 'Stop'
+$player = (Resolve-Path -LiteralPath (Join-Path $Build 'GTM300_PT.exe')).Path
+$checks = Join-Path (Split-Path $player -Parent) 'PTChecks'
+New-Item -ItemType Directory -Force -Path $checks | Out-Null
+$source = Get-Content -LiteralPath 'Assets/Scripts/GTM300/GTM300PtLexicon.cs' -Encoding UTF8 -Raw
+$list = [regex]::Match($source, '(?s)string\[\] Phrases\s*=\s*\{(.*?)\};').Groups[1].Value
+$phrases = [regex]::Matches($list, '"([^"]+)"')
+$order = [regex]::Match($source, 'DemoOrder\s*=\s*\{([^}]+)\}').Groups[1].Value.Split(',')
+if ($phrases.Count -ne 22 -or $order.Count -ne 10) { throw 'Check the PT phrase list.' }
+Add-Type -AssemblyName System.Speech
+$voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+try {
+    $voice.SelectVoice('Microsoft Heami Desktop')
+    $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono)
+    foreach ($value in $order) {
+        $n = [int]$value
+        $wav = Join-Path $checks "test$n.wav"
+        if (Test-Path -LiteralPath $wav) { continue }
+        $voice.SetOutputToWaveFile($wav,$format)
+        $voice.Speak($phrases[$n-1].Groups[1].Value)
+        $voice.SetOutputToNull()
+    }
+} finally {
+    $voice.Dispose()
+}
+$log = Join-Path $checks ('latency-' + (Get-Date -Format 'yyyyMMdd-HHmmssfff') + '.log')
+$options = '-gtmPtSmoke -gtmPtLatency -screen-fullscreen 0 -screen-width 1440 -screen-height 810'
+if ($Fast) { $options += ' -gtmPtFast' }
+$process = Start-Process -FilePath $player -WindowStyle Hidden -PassThru -Wait -ArgumentList ($options + ' -logFile "' + $log + '"')
+$result = Select-String -LiteralPath $log -Encoding UTF8 -Pattern '^\[(PT-LAG|GTM300-STT-WORKER)\]' | ForEach-Object { $_.Line }
+$result
+if ($process.ExitCode -ne 0 -or !($result -match 'success=True') -or !($result -match 'WORKER\] ready') -or $result -match 'fallback') {
+    throw "Check the STT results in $log"
+}

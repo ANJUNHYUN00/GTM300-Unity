@@ -16,10 +16,12 @@ namespace Panacea.GTM300
         public string[] Keywords { get; private set; }
         public string DisplayText => string.Join(" · ", Keywords);
 
-        public GTM300KeywordResult(string sourceText, List<string> keywords)
+        public GTM300SignManifestItem[] Motions { get; }
+        public GTM300KeywordResult(string sourceText, List<string> keywords, GTM300SignManifestItem[] motions = null)
         {
             SourceText = sourceText ?? "";
             Keywords = keywords.ToArray();
+            Motions = motions ?? Array.Empty<GTM300SignManifestItem>();
         }
     }
 
@@ -49,6 +51,7 @@ namespace Panacea.GTM300
         public GTM300KeywordDictionary keywordDictionary;
 
         public GTM300KeywordResult LastResult { get; private set; }
+        private GTM300PtLexicon pt;
         public event Action<GTM300KeywordResult> OnKeywordsExtracted;
 
         private static readonly Regex TokenPattern = new Regex(@"[가-힣A-Za-z0-9]+", RegexOptions.Compiled);
@@ -73,8 +76,22 @@ namespace Panacea.GTM300
             "에", "의", "와", "과", "도", "만", "로", "라", "야", "아"
         };
 
+        // 건강 안내에서 자주 나오는 활용형은 사전에 등록한 대표어로 모읍니다.
+        // 형태소 분석기 없이도 "아파요"와 "아프다"를 같은 수어 라벨로 연결하기 위한 최소 규칙입니다.
+        private static readonly Dictionary<string, string> HealthInflectionMap =
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "아파", "아프다" }, { "아파요", "아프다" }, { "아프고", "아프다" }, { "아픕니다", "아프다" },
+                { "숨차", "숨차다" }, { "숨차요", "숨차다" }, { "숨이차", "숨차다" }, { "숨이차요", "숨차다" },
+                { "피곤해", "피곤하다" }, { "피곤해요", "피곤하다" },
+                { "힘들어", "힘들다" }, { "힘들어요", "힘들다" },
+                { "아프세요", "아프다" }, { "치료해주세요", "치료" }, { "검사해주세요", "검사" }
+            };
+
         private void Awake()
         {
+            try { pt = new GTM300PtLexicon(Application.streamingAssetsPath); }
+            catch (Exception ex) { Debug.LogWarning("[GTM300-SIGN] 자막 전용 모드 " + ex.Message); }
             if (keywordDictionary == null)
                 keywordDictionary = Resources.Load<GTM300KeywordDictionary>(DictionaryResourcePath);
         }
@@ -83,16 +100,19 @@ namespace Panacea.GTM300
         {
             if (result == null || string.IsNullOrWhiteSpace(result.Text)) return;
 
-            LastResult = Extract(result.Text, maxKeywordCount,
+            GTM300KeywordResult matched = null;
+            try { matched = pt?.Match(result.Text); }
+            catch (RegexMatchTimeoutException) { Debug.LogWarning("[GTM300-SIGN] 매칭 시간 초과"); }
+            LastResult = matched ?? Extract(result.Text, Mathf.Min(3, maxKeywordCount),
                                  ParseKeywordList(CombineDictionaryText(true)),
                                  ParseKeywordList(CombineDictionaryText(false)));
             OnKeywordsExtracted?.Invoke(LastResult);
 
-            var tuner = FindObjectOfType<GTM300RuntimeTuner>();
+            var tuner = GetComponent<GTM300RuntimeTuner>();
             if (tuner != null)
                 tuner.SetExtractedKeywords(LastResult.DisplayText, fallBackToSourceText ? result.Text : "");
 
-            Debug.Log($"[GTM300-KEYWORD] 원문=\"{result.Text}\" → 키워드=\"{LastResult.DisplayText}\"");
+            Debug.Log($"[GTM300-KEYWORD] labels={LastResult.Keywords.Length} signs={LastResult.Motions.Length}");
         }
 
         private string CombineDictionaryText(bool priority)
@@ -223,6 +243,7 @@ namespace Panacea.GTM300
         private static string Normalize(string token)
         {
             string word = token.Trim();
+            if (HealthInflectionMap.TryGetValue(word, out string canonical)) return canonical;
             foreach (string suffix in KoreanSuffixes)
             {
                 if (!word.EndsWith(suffix, StringComparison.Ordinal) || word.Length <= suffix.Length + 1)
@@ -231,6 +252,7 @@ namespace Panacea.GTM300
                 word = word.Substring(0, word.Length - suffix.Length);
                 break;
             }
+            if (HealthInflectionMap.TryGetValue(word, out canonical)) return canonical;
             return word;
         }
 
