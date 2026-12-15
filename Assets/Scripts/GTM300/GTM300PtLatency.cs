@@ -107,6 +107,11 @@ namespace Panacea.GTM300
             Debug.Log($"[PT-LAG] checkedGaps={ends.Count-1} gapFrames={gapFrames} totalFrames={samples.Count}");
             var stream = AudioClip.Create("PT replay", samples.Count, 1, Hz, false);
             if (!stream.SetData(samples.ToArray(),0)) { Application.Quit(4); yield break; }
+            if (Array.IndexOf(args, "-gtmPtField") >= 0)
+            {
+                yield return CheckField(speech, signs, stream, ends, gapFrames);
+                yield break;
+            }
             var sync = new GTM300PtSyncCheck();
             speech.StartCoroutine(sync.Watch(speech, signs));
             engine.BeginReplay(stream);
@@ -203,6 +208,134 @@ namespace Panacea.GTM300
             Application.Quit(ok && played ? 0 : 5);
         }
 
+        // Feed one phrase at a time through the normal decoder. Freeze the
+        // synthetic source during review, then resume at the next prompt.
+        private static IEnumerator CheckField(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs,
+                                               AudioClip stream, List<float> ends, int gap)
+        {
+            var check = speech.GetComponent<GTM300PtFieldCheck>();
+            var engine = speech.offlineWhisper;
+            var end = new WaitForEndOfFrame();
+            bool rendered = true;
+            string path = Path.Combine(Application.dataPath, "..", "PTChecks");
+            void Save(string name)
+            {
+                var frame = new Texture2D(Screen.width, Screen.height, TextureFormat.RGB24, false);
+                var desktop = GameObject.Find("PT Field Check").GetComponent<Canvas>();
+                GTM300PtSmoke.RenderFrame(frame,desktop);
+                var pixels = frame.GetPixels32();
+                int guidePixels = 0, avatarPixels = 0, captionPixels = 0, clipped = 0;
+                for (int y=0; y<frame.height; y+=3)
+                for (int x=0; x<frame.width; x+=3)
+                {
+                    var pixel = pixels[y*frame.width+x];
+                    if (y >= frame.height-4 && x < frame.width/4 && pixel.g > 36) ++clipped;
+                    if (pixel.g < 120) continue;
+                    if (x < frame.width/4 && y > frame.height*2/3) ++guidePixels;
+                    if (x > frame.width*2/5 && x < frame.width*3/5 && y > frame.height/2) ++avatarPixels;
+                    if (x > frame.width/3 && y < frame.height/3) ++captionPixels;
+                }
+                rendered &= guidePixels > 50 && avatarPixels > 50 && captionPixels > 50 && clipped == 0;
+                Debug.Log($"[PT-FIELD-VIEW] {name} guide={guidePixels} avatar={avatarPixels} caption={captionPixels} clipped={clipped}");
+                rendered &= desktop.targetDisplay == 0 && desktop.renderMode == RenderMode.ScreenSpaceOverlay;
+                File.WriteAllBytes(Path.Combine(path, "field-" + name + ".png"), frame.EncodeToPNG());
+                UnityEngine.Object.Destroy(frame);
+            }
+            check.Open();
+            yield return end;
+            bool ok = check.State == GTM300PtFieldCheck.Phase.Waiting && !engine.IsRecording;
+            Save("offline");
+            // Skip to prompt two, deliberately read prompt one. Verify that the
+            // reference cannot turn a wrong answer into a successful trial.
+            var first = new float[Mathf.RoundToInt(ends[0]*Hz)+Mathf.Min(gap,Hz)];
+            var practice = AudioClip.Create("PT retry", first.Length,1,Hz,false);
+            ok &= stream.GetData(first,0) && practice.SetData(first,0);
+            engine.BeginReplay(practice);
+            yield return end;
+            check.Skip();
+            ok &= check.Results.Count == 1 && check.Results[0].skipped;
+            yield return end;
+            float before = Time.realtimeSinceStartup;
+            while (check.State != GTM300PtFieldCheck.Phase.Review && Time.realtimeSinceStartup-before < 18)
+            {
+                engine.FeedReplay(Mathf.Min(first.Length,(int)((Time.realtimeSinceStartup-before)*Hz)));
+                yield return end;
+            }
+            ok &= check.Current != null && !check.Current.Exact && !check.Current.selected && !check.Current.played;
+            Save("mismatch");
+            check.Retry();
+            yield return end;
+            ok &= check.Current == null && check.Results.Count == 1 && check.Number == GTM300PtLexicon.DemoOrder[1];
+            check.Close();
+            check.Open();
+            for (int i = 1; i < ends.Count; ++i) { yield return end; check.Skip(); }
+            ok &= check.State == GTM300PtFieldCheck.Phase.Summary;
+            engine.EndCapture();
+            int beforeCount = signs.Completed;
+            engine.BeginReplay(stream);
+            check.Advance();
+            yield return end;
+            speech.ShowExample(13);
+            speech.ReportOfflinePartial("연습");
+            yield return end;
+            ok &= check.Results.Count == 0 && check.Current == null;
+            speech.ResetCaption();
+            var sync = new GTM300PtSyncCheck();
+            speech.StartCoroutine(sync.Watch(speech, signs));
+            int cursor = 0;
+            for (int i=0; i<ends.Count; ++i)
+            {
+                yield return end;
+                if (check.State != GTM300PtFieldCheck.Phase.Listen) { ok = false; break; }
+                if (i == 0) Save("ready");
+                int stopAt = Mathf.RoundToInt(ends[i]*Hz) + Mathf.Min(gap,Hz*11/10);
+                float start = Time.realtimeSinceStartup;
+                bool saved = false;
+                while (check.State != GTM300PtFieldCheck.Phase.Review && Time.realtimeSinceStartup-start < 20)
+                {
+                    int current = Mathf.Min(stopAt, cursor+(int)((Time.realtimeSinceStartup-start)*Hz));
+                    engine.FeedReplay(current);
+                    yield return end;
+                    if (i == 0 && !saved && signs.CurrentId != null && signs.Progress > .4)
+                    { Save("playing"); saved = true; }
+                }
+                if (check.State != GTM300PtFieldCheck.Phase.Review) { ok = false; break; }
+                if (i == 0) Save("review");
+                var row = check.Current;
+                ok &= row.number == GTM300PtLexicon.DemoOrder[i] && row.captionMs > 0 &&
+                      row.study == engine.StudyVocabulary && !row.skipped && row.firstMs >= 0;
+                Debug.Log($"[PT-FIELD] #{row.number} errors={row.errors} selected={row.selected} played={row.played} completed={row.completed} captionMs={row.captionMs:F0} firstMs={row.firstMs:F0}");
+                check.Advance();
+                if (i == 0 && row.Exact && row.played)
+                {
+                    // A second pass should keep the first good row, then
+                    // replace the nine skips in place without inflating totals.
+                    for (int j = 1; j < ends.Count; ++j) { yield return end; check.Skip(); }
+                    ok &= check.State == GTM300PtFieldCheck.Phase.Summary;
+                    check.Retry();
+                    ok &= check.Index == 1 && check.Results[0] == row;
+                }
+                cursor = stopAt;
+            }
+            engine.EndCapture();
+            yield return end;
+            var rows = check.Results;
+            int completed = rows.Sum(x=>x.completed);
+            ok &= check.State == GTM300PtFieldCheck.Phase.Summary && rows.Count == ends.Count &&
+                  rows.Count(x=>x.played) >= (engine.StudyVocabulary ? ends.Count : ends.Count-1);
+            ok &= sync.Finish(completed) && signs.Completed-beforeCount == completed && signs.Failed == 0;
+            if (check.State == GTM300PtFieldCheck.Phase.Summary)
+            {
+                Save("summary");
+                check.Export();
+                ok &= File.Exists(check.SavedPath) && File.ReadAllLines(check.SavedPath).Length == ends.Count+1;
+            }
+            check.Close();
+            ok &= rendered;
+            Debug.Log($"[PT-FIELD] success={ok} trials={rows.Count} exact={rows.Count(x=>x.Exact)} signs={rows.Count(x=>x.played)} completed={completed}");
+            Application.Quit(ok ? 0 : 16);
+        }
+
         private static bool CheckBackground(GTM300OfflineWhisperStt engine)
         {
             // Exercise the microphone ring and end-of-speech logic, including
@@ -218,10 +351,10 @@ namespace Panacea.GTM300
             return written && !engine.IsRecording && !engine.HasPendingAudio;
         }
 
-        private static string Compact(string text) =>
+        internal static string Compact(string text) =>
             new string(text.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
-        private static int Distance(string a, string b)
+        internal static int Distance(string a, string b)
         {
             var row = Enumerable.Range(0, b.Length + 1).ToArray();
             for (int i = 1; i <= a.Length; i++)

@@ -22,25 +22,56 @@ namespace Panacea.GTM300
 
         private bool rendered = true;
         private bool demosPassed = true;
-        private static void RenderFrame(Texture2D frame)
+        internal static void RenderFrame(Texture2D frame, Canvas desktop = null)
         {
             // A hidden Windows player can skip presentation. Render the same world-space
             // canvases from the active camera to a readable surface.
-            var camera = GameObject.Find("EyeLeft")?.GetComponent<Camera>() ?? Camera.main;
+            var camera = desktop != null ? GameObject.Find("ARCamera").GetComponent<Camera>() :
+                GameObject.Find("EyeLeft")?.GetComponent<Camera>() ?? Camera.main;
             var previous = RenderTexture.active;
             var original = camera.targetTexture;
             var target = RenderTexture.GetTemporary(frame.width, frame.height, 24);
+            Camera overlay = null;
             try
             {
                 camera.targetTexture = target;
                 Canvas.ForceUpdateCanvases();
                 camera.Render();
+                // ScreenSpaceOverlay is not part of a hidden player's back
+                // buffer. Composite it in pixel space after the calibrated PC
+                // view so the off-axis lens shift never moves the guide.
+                if (desktop != null)
+                {
+                    overlay = new GameObject("PT guide capture").AddComponent<Camera>();
+                    overlay.enabled = false;
+                    overlay.targetTexture = target;
+                    overlay.clearFlags = CameraClearFlags.Depth;
+                    overlay.orthographic = true;
+                    overlay.orthographicSize = frame.height*.5f;
+                    overlay.transform.position = Vector3.back*100;
+                    overlay.farClipPlane = 2;
+                    desktop.renderMode = RenderMode.ScreenSpaceCamera;
+                    desktop.worldCamera = overlay;
+                    desktop.planeDistance = 1;
+                    Canvas.ForceUpdateCanvases();
+                    overlay.Render();
+                }
                 RenderTexture.active = target;
                 frame.ReadPixels(new Rect(0,0,target.width,target.height), 0,0);
                 frame.Apply();
             }
             finally
             {
+                if (desktop != null)
+                {
+                    desktop.worldCamera = null;
+                    desktop.renderMode = RenderMode.ScreenSpaceOverlay;
+                }
+                if (overlay != null)
+                {
+                    overlay.targetTexture = null;
+                    Destroy(overlay.gameObject);
+                }
                 camera.targetTexture = original;
                 RenderTexture.active = previous;
                 RenderTexture.ReleaseTemporary(target);
@@ -124,7 +155,7 @@ namespace Panacea.GTM300
                 yield return CheckFit(tuner, speech, folder);
                 yield break;
             }
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtLatency") >= 0)
+            if (Array.IndexOf(args, "-gtmPtLatency") >= 0 || Array.IndexOf(args, "-gtmPtField") >= 0)
             {
                 yield return GTM300PtLatency.Run(speech, signs, folder);
                 yield break;
@@ -372,7 +403,9 @@ namespace Panacea.GTM300
             if (tuner == null || left == null || right == null) { Application.Quit(8); yield break; }
             speech.ShowExample(7);
             Canvas.ForceUpdateCanvases();
-            int checkedViews = 0, errors = 0;
+            var desktop = GameObject.Find("ARCamera").GetComponent<Camera>();
+            int checkedViews = 0, errors = 0, pcViews = 0;
+            float pcMargin = 1;
             float margin = 1, handGap = 1;
             var corners = new Vector3[4];
             float CaptionClearance(Camera camera)
@@ -420,6 +453,12 @@ namespace Panacea.GTM300
                 for (int size = 0; size < 5; size++)
                 {
                     tuner.TestLayout(eyes, x, y, size, opposite == 1);
+                    float pc = Mathf.Min(Bounds(desktop, tuner.captionObject, new Rect(0,0,1,1)),
+                                         Bounds(desktop, tuner.avatarObject, Rect.MinMaxRect(.06f,.06f,.84f,.89f)));
+                    pcMargin = Mathf.Min(pcMargin, pc);
+                    pcViews++;
+                    if (pc < .025f && ++errors <= 5)
+                        Debug.LogWarning($"[PT-FIT] Desktop {eyes} x={x} y={y} size={size} opposite={opposite} margin={pc:F3}");
                     foreach (var camera in new[] { left, right })
                     {
                         if (!camera.enabled) continue;
@@ -442,8 +481,8 @@ namespace Panacea.GTM300
             yield return null;
             yield return new WaitForEndOfFrame();
             Debug.Log($"[PT-DEVICE] inputCount={speech.InputDevices.Length} matchingInput={speech.IsGlassesMicrophoneDetected} recording={speech.offlineWhisper.IsRecording}");
-            bool ok = rendered && checkedViews == 1000 && errors == 0;
-            Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} errors={errors}");
+            bool ok = rendered && checkedViews == 1000 && pcViews == 750 && errors == 0;
+            Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} desktop={pcViews} desktopMargin={pcMargin:F3} errors={errors}");
             Application.Quit(ok ? 0 : 8);
         }
 

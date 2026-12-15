@@ -21,6 +21,7 @@ namespace Panacea.GTM300
         private RectTransform row, signal;
         private Shader glass;
         private GTM300SignVideoPlayer player;
+        internal GTM300SignVideoPlayer Player => player;
         private GTM300Welcome welcome;
         internal bool ShowingWelcome => welcome != null;
         private GTM300KeywordResult result, rowSource, previousSource;

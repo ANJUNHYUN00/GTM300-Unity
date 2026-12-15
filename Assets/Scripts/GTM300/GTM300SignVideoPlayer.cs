@@ -29,6 +29,7 @@ namespace Panacea.GTM300
         public int Superseded { get; private set; }
         public bool Busy => queue.Count != 0;
         public event Action<string> OnSign;
+        internal event Action<GTM300KeywordResult> SignCompleted;
 
         private sealed class Utterance
         {
@@ -316,7 +317,11 @@ namespace Panacea.GTM300
                 if (!active.failed && !active.ended) CheckProgress(now);
                 if (active.ended || active.failed || now > active.deadline)
                 {
-                    if (visible && active.ended && !active.failed) Completed++;
+                    if (visible && active.ended && !active.failed)
+                    {
+                        Completed++;
+                        SignCompleted?.Invoke(active.utterance.result);
+                    }
                     else { Failed++; Debug.LogWarning("[GTM300-SIGN] 재생 실패 " + active.cue.WordId); }
                     ResetSurface();
                     Retire(active);

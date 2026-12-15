@@ -80,6 +80,7 @@ namespace Panacea.GTM300
         private int lastWidth, lastHeight;
         private bool showDevices;
         private GTM300ImuSceneController output;
+        private GTM300PtFieldCheck fieldCheck;
         private const int WindowId = 30071;
 
         public static string SavePath => Path.Combine(Application.persistentDataPath, "gtm300_layout.json");
@@ -117,6 +118,7 @@ namespace Panacea.GTM300
             Load();
             Apply();
             EnsureVoicePipeline();
+            fieldCheck = gameObject.AddComponent<GTM300PtFieldCheck>();
 
             Debug.Log($"[GTM300-TUNER] 시작. 저장 위치: {SavePath}");
             LogState("초기값");
@@ -185,6 +187,7 @@ namespace Panacea.GTM300
             if (Input.GetKeyDown(KeyCode.S)) Save();
             if (Input.GetKeyDown(KeyCode.H))
             {
+                fieldCheck.Close();
                 showPanel = !showPanel;
                 if (showPanel) GetComponent<GTM300KoreanSpeechCaption>()?.FindPreferredMicrophone();
             }
@@ -299,6 +302,34 @@ namespace Panacea.GTM300
 
         private static int ClampLevel(int value) => Mathf.Clamp(value, 0, 4);
 
+        // The lens centre is offset from the desktop camera. Matching only
+        // vertical FOV clips the bottom of the caption on the PC. Enclose the
+        // calibrated view at HUD depth without tilting the operator's display
+        // or changing either eye matrix.
+        private static void FitDesktop(Camera desktop, Camera eye, float depth)
+        {
+            desktop.ResetProjectionMatrix();
+            float height = Vector3.Distance(eye.ViewportToWorldPoint(new Vector3(.5f,1,depth)),
+                                            eye.ViewportToWorldPoint(new Vector3(.5f,0,depth)));
+            desktop.fieldOfView = 2 * Mathf.Rad2Deg * Mathf.Atan(height/(2*depth));
+            Vector2 low = Vector2.positiveInfinity, high = Vector2.negativeInfinity;
+            for (int i = 0; i < 4; i++)
+            {
+                var corner = eye.ViewportToWorldPoint(new Vector3(i%2, i/2, depth));
+                Vector2 p = desktop.WorldToViewportPoint(corner);
+                low = Vector2.Min(low, p);
+                high = Vector2.Max(high, p);
+            }
+            Vector2 size = high-low;
+            float scale = .99f / Mathf.Max(1, size.x, size.y);
+            Vector2 offset = (Vector2.one-low-high)*scale;
+            var adjust = Matrix4x4.identity;
+            adjust.m00 = adjust.m11 = scale;
+            adjust.m03 = offset.x;
+            adjust.m13 = offset.y;
+            desktop.projectionMatrix = adjust * desktop.projectionMatrix;
+        }
+
         // The two calibrated projections have different offsets and a slight tilt.
         // Fit the union of their projected corners, not just the canvas centre.
         // Run on layout changes only, so head tracking never triggers a reflow.
@@ -365,17 +396,10 @@ namespace Panacea.GTM300
             lastHeight = Screen.height;
             ApplyEyeMode();
             SyncValuesFromLevels();
-            var desktop = Camera.main;
+            var desktop = Camera.main ?? GameObject.Find("ARCamera")?.GetComponent<Camera>();
             var eye = FindGlassesLayoutCamera();
             if (desktop != null && eye != null && eye != desktop)
-            {
-                // Glass calibration compensates for the lens. Keep the PC preview level.
-                desktop.ResetProjectionMatrix();
-                float distance = defaultAvatarPosition.z;
-                float height = Vector3.Distance(eye.ViewportToWorldPoint(new Vector3(.5f,1,distance)),
-                                                eye.ViewportToWorldPoint(new Vector3(.5f,0,distance)));
-                desktop.fieldOfView = 2 * Mathf.Rad2Deg * Mathf.Atan(height/(2*distance));
-            }
+                FitDesktop(desktop, eye, defaultAvatarPosition.z);
 
             if (captionObject != null)
             {
@@ -637,6 +661,8 @@ namespace Panacea.GTM300
                     InputMeter(speech.offlineWhisper);
                 GUILayout.Label(speech.StatusMessage, new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
                 if (showDevices) changed |= DevicePanel(speech);
+                if (GUILayout.Button("10문장 현장 점검 열기    F9", GUILayout.Height(54)))
+                    fieldCheck.Open();
                 if (speech.useOfflineWhisper && speech.offlineWhisper != null)
                 {
                     var engine = speech.offlineWhisper;

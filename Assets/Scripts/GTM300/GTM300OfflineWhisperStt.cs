@@ -40,6 +40,9 @@ namespace Panacea.GTM300
         public bool IsTranscribing => worker != null && !preview;
         internal bool SpeechUnderway => IsRecording && automaticListening && first >= 0 && voiceFrames >= rate*.08f;
         internal bool HasPendingAudio => worker != null || finals.Count > 0;
+        // Raised after the live result has passed through the keyword router.
+        // Example buttons and partial captions never produce a measurement.
+        internal event Action<string, float> Transcribed;
         public bool IsContinuousMode => automaticListening;
         // Scope the ambiguous equipment word to the scripted exercise. Never
         // replace a decoded foot instruction or infer a sign from the demo order.
@@ -62,7 +65,8 @@ namespace Panacea.GTM300
         private int rate, channels, step, cursor, voiceFrames;
         private long total, first, last, nextPreview, boundary;
         private float lastUpdate;
-        private readonly Queue<(float[] pcm,int rate,int channels)> finals = new Queue<(float[],int,int)>();
+        private readonly Queue<(float[] pcm,int rate,int channels,float ended)> finals = new Queue<(float[],int,int,float)>();
+        private float voiceEndedAt, decodingEnd;
         private Task<string> worker;
         private GTM300WhisperSession session;
         private CancellationTokenSource stop;
@@ -161,7 +165,8 @@ namespace Panacea.GTM300
 
         private void ProcessFrames(int available, bool streaming = true)
         {
-            if (available >= step) lastUpdate = Time.realtimeSinceStartup;
+            float capturedAt = Time.realtimeSinceStartup;
+            if (available >= step) lastUpdate = capturedAt;
             while (available >= step)
             {
                 // A cancelled mid-word preview can still own the worker when speech
@@ -219,6 +224,9 @@ namespace Panacea.GTM300
                         nextPreview = first + (int)(rate*partialMinimumAudioSeconds);
                     }
                     last = total;
+                    // Exclude unread audio, even when Update drains several
+                    // 20 ms blocks or a stalled decoder left a capture backlog.
+                    voiceEndedAt = capturedAt - available/(float)rate;
                     voiceFrames += step;
                 }
                 if (first < 0) continue;
@@ -308,13 +316,14 @@ namespace Panacea.GTM300
             // padding without reading future samples from the microphone ring.
             if (partial && total-last >= rate*DecodeAfter && end < last+rate/4)
                 Array.Resize(ref pcm, (int)(last+rate/4-start)*channels);
-            if (partial) StartWorker(pcm, rate, channels, true, total-last < rate*DecodeAfter);
+            float ended = automaticListening ? voiceEndedAt : Time.realtimeSinceStartup;
+            if (partial) StartWorker(pcm, rate, channels, ended, true, total-last < rate*DecodeAfter);
             else
             {
                 CancelPreview();
                 // Bound backlog when the target machine is overloaded, preserving the newest speech.
                 if (finals.Count == 3) { finals.Dequeue(); Debug.LogWarning("[GTM300-STT] 처리 대기 초과"); }
-                finals.Enqueue((pcm, rate, channels));
+                finals.Enqueue((pcm, rate, channels, ended));
                 speechCaption?.ReportOfflineTranscribing("인식 중…");
                 StartNext();
             }
@@ -324,11 +333,12 @@ namespace Panacea.GTM300
         {
             if (worker != null || finals.Count == 0) return;
             var item = finals.Dequeue();
-            StartWorker(item.pcm, item.rate, item.channels, false);
+            StartWorker(item.pcm, item.rate, item.channels, item.ended, false);
         }
 
-        private void StartWorker(float[] pcm, int hz, int count, bool partial, bool draft = false)
+        private void StartWorker(float[] pcm, int hz, int count, float ended, bool partial, bool draft = false)
         {
+            decodingEnd = ended;
             tentativeEnd = resumedAt = -1;
             tentativeShown = completePhrase = false;
             preview = partial;
@@ -404,7 +414,12 @@ namespace Panacea.GTM300
                 {
                     if (enableLivePartialCaptions && !tentativeShown) speechCaption?.ReportOfflinePartial(text);
                 }
-                else if (!string.IsNullOrWhiteSpace(text)) speechCaption?.PublishOfflineResult(text);
+                else if (!string.IsNullOrWhiteSpace(text))
+                {
+                    float ended = decodingEnd;
+                    speechCaption?.PublishOfflineResult(text);
+                    Transcribed?.Invoke(text, ended);
+                }
                 else speechCaption?.RestoreFinal();
             }
             StartNext();
