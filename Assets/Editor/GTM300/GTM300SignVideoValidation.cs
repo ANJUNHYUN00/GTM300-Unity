@@ -19,6 +19,10 @@ namespace Panacea.GTM300.EditorTools
         public static void Validate()
         {
             CheckVoiceGate();
+            if (!GTM300PtLexicon.HasSentenceBoundary("멈췄세요. 바를 내려놓으세요.") ||
+                GTM300PtLexicon.HasSentenceBoundary("멈췄세요.") ||
+                GTM300PtLexicon.HasSentenceBoundary("멈췄세요. 발을 내려놓으세요."))
+                throw new Exception("PT onset error boundary");
             var pt = new GTM300PtLexicon(Application.streamingAssetsPath);
             int errors = 0;
             int ready = 0;
@@ -135,6 +139,17 @@ namespace Panacea.GTM300.EditorTools
 
         private static void CheckVoiceGate()
         {
+            var hum = new float[16000];
+            for (int i = 0; i < hum.Length-1440; i++)
+                hum[i] = .026f*(float)Math.Sin(2*Math.PI*100*i/16000);
+            var changed = (float[])hum.Clone();
+            for (int i = 12000; i < changed.Length; i++) changed[i] *= -1;
+            var original = (float[])changed.Clone();
+            hum[6000] += .3f;
+            if (!GTM300VoiceGate.ReduceSteadyTone(hum) || Math.Abs(hum[6000]-.3f) > .00001 ||
+                hum.Where((v,i) => i != 6000).Any(v => Math.Abs(v) > .00001) ||
+                GTM300VoiceGate.ReduceSteadyTone(changed) || !changed.SequenceEqual(original))
+                throw new Exception("PT stationary background filter");
             var gate = new GTM300VoiceGate();
             gate.Reset(.015f);
             for (int i = 0; i < 25; ++i)

@@ -348,7 +348,8 @@ namespace Panacea.GTM300
             int threads = Mathf.Clamp(cpuThreads, 1, Math.Max(1, Environment.ProcessorCount-1));
             var decoder = session;
             string terms = StudyVocabulary ? StudyTerms : GeneralTerms;
-            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, draft, terms, cancel), cancel);
+            bool checkTone = !draft && automaticListening && adaptToRoom && gate.Calibrated && gate.Background >= .004f;
+            worker = Task.Run(() => Decode(decoder, cli, model, threads, pcm, hz, count, draft, checkTone, terms, cancel), cancel);
         }
 
         private void FinishWorker()
@@ -479,7 +480,7 @@ namespace Panacea.GTM300
 
         // Unity calls stay on the main thread. Both decoders receive the same mono audio.
         private static string Decode(GTM300WhisperSession decoder, string cli, string model, int threads, float[] pcm, int hz,
-                                     int count, bool draft, string terms, CancellationToken cancel)
+                                     int count, bool draft, bool checkTone, string terms, CancellationToken cancel)
         {
             const int target = 16000;
             int frames = pcm.Length/count;
@@ -502,6 +503,7 @@ namespace Panacea.GTM300
                 }
             }
             cancel.ThrowIfCancellationRequested();
+            if (checkTone) GTM300VoiceGate.ReduceSteadyTone(mono);
             // Use one bounded gain for the whole utterance. Never amplify the
             // input used for room calibration, the level meter or segmentation.
             float peak = 0;

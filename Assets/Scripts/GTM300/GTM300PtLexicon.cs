@@ -71,8 +71,15 @@ namespace Panacea.GTM300
             foreach (string phrase in CompactPhrases)
             {
                 if (text.Length * 3 < phrase.Length * 2 || phrase.Length < 8) continue;
-                if (string.CompareOrdinal(text, 0, phrase, 0, 2) != 0 ||
-                    string.CompareOrdinal(text, text.Length-2, phrase, phrase.Length-2, 2) != 0) continue;
+                if (string.CompareOrdinal(text, text.Length-2, phrase, phrase.Length-2, 2) != 0) continue;
+                if (string.CompareOrdinal(text, 0, phrase, 0, 2) != 0)
+                {
+                    // One misheard initial syllable must not join all following
+                    // instructions. Require an exact remainder in this case.
+                    if (text.Length == phrase.Length && (text[0] == phrase[0] || text[1] == phrase[1]) &&
+                        string.CompareOrdinal(text, 2, phrase, 2, text.Length-2) == 0) return true;
+                    continue;
+                }
                 // A recognition error before the final syllables need not join two
                 // instructions. Only the timing changes, never the words or sign IDs.
                 int matched = 0;

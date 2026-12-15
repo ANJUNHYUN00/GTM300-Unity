@@ -147,10 +147,11 @@ namespace Panacea.GTM300
                 if (ids.SequenceEqual(Ids(reference))) matches++;
                 var target = Compact(reference);
                 characters += target.Length;
-                errors += Distance(target, Compact(text));
+                int differences = Distance(target, Compact(text));
+                errors += differences;
                 if (ids.Length > 0) firstFrames.Add(expected.Count, lastFinal);
                 expected.AddRange(ids);
-                Debug.Log($"[PT-LAG] #{order[i]} lag={lag:F3} signs={string.Join(",",ids)}");
+                Debug.Log($"[PT-LAG] #{order[i]} lag={lag:F3} signs={string.Join(",",ids)} errors={differences}");
             }
             void OnSign(string id)
             {
