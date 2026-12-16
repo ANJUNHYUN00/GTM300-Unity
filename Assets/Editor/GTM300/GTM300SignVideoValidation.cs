@@ -127,7 +127,16 @@ namespace Panacea.GTM300.EditorTools
             var displays = new[] { "Samsung OLED", "Dell", "S27F350" };
             var automatic = Array.Empty<string>();
             var mics = new[] { "USB Audio", "GTM300 Microphone", "Realtek" };
+            const string glassesId = @"MONITOR\MS_0001\driver";
+            if (!GTM300DeviceSelection.MatchesGlassesMonitor(glassesId, 1920, 1080) ||
+                GTM300DeviceSelection.MatchesGlassesMonitor(glassesId, 1280, 720) ||
+                GTM300DeviceSelection.MatchesGlassesMonitor(@"MONITOR\MS_00010\driver", 1920, 1080) ||
+                GTM300DeviceSelection.MatchesGlassesMonitor(@"MONITOR\SDC4185\driver", 1920, 1080) ||
+                GTM300DeviceSelection.MatchesGlassesMonitor(null, 1920, 1080))
+                throw new InvalidDataException("글라스 모니터 식별 검증 실패");
             if (GTM300DeviceSelection.ChooseDisplay(displays, automatic) != 0 ||
+                GTM300DeviceSelection.ChooseDisplay(new[] { "PC", @"\\.\DISPLAY2" }, automatic) != 0 ||
+                GTM300DeviceSelection.ChooseDisplay(new[] { "PC", @"GTM300 \\.\DISPLAY2" }, new[] { "-gtmDisplay", "0" }) != 0 ||
                 GTM300DeviceSelection.ChooseDisplay(displays, new[] { "-gtmDisplay", "2" }) != 2 ||
                 GTM300DeviceSelection.ChooseDisplay(displays, new[] { "-gtmDisplay", "9" }) != 0 ||
                 GTM300DeviceSelection.ChooseDisplay(new[] { "PC", "GTM-300" }, automatic) != 1 ||
@@ -136,7 +145,7 @@ namespace Panacea.GTM300.EditorTools
                 GTM300DeviceSelection.ChooseMicrophone(mics, "Realtek", new[]{"USB"}) != mics[2] ||
                 GTM300DeviceSelection.ChooseMicrophone(new[]{"USB A", "USB B"}, "", new[]{"USB"}) != "")
                 throw new InvalidDataException("장치 선택 검증 실패");
-            Debug.Log("[PT-DEVICE] routing=8/8 punctuation=OK");
+            Debug.Log("[PT-DEVICE] monitor=5/5 routing=10/10 punctuation=OK");
             Debug.Log($"[PT] assets={ready}, multi={pairs}, errors={errors}");
             if (errors != 0) throw new InvalidDataException("PT 검증 실패 " + errors);
         }
