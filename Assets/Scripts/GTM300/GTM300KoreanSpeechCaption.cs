@@ -18,7 +18,7 @@ namespace Panacea.GTM300
         [TextArea] public string waitingCaption = "말씀해 주세요";
         private GTM300GlassHud hud;
         private string previousFinal = "";
-        private int nextDemo;
+        private int nextDemo, nextPhrase;
 
         [Header("Push To Talk")]
         [Tooltip("이 키를 누르고 있는 동안만 듣습니다.")]
@@ -147,7 +147,8 @@ namespace Panacea.GTM300
                 if (Input.GetKeyUp(pushToTalkKey)) EndListening();
             }
             if (Input.GetKeyDown(KeyCode.F5)) RefreshMicrophoneStatus();
-            if (Input.GetKeyDown(KeyCode.F6)) ShowNextTestPhrase();
+            if (Input.GetKeyDown(KeyCode.F6))
+                ShowNextTestPhrase(Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift));
             if (Input.GetKeyDown(KeyCode.F7)) ResetCaption();
         }
 
@@ -442,8 +443,14 @@ namespace Panacea.GTM300
             else if (captionText != null) captionText.text = GTM300TextUtil.Caption(text);
         }
 
-        private void ShowNextTestPhrase()
+        internal void ShowNextTestPhrase(bool all = false)
         {
+            if (all)
+            {
+                ShowExample(nextPhrase + 1);
+                nextPhrase = (nextPhrase + 1) % GTM300PtLexicon.Phrases.Length;
+                return;
+            }
             var order = GTM300PtLexicon.DemoOrder;
             ShowExample(order[nextDemo++ % order.Length]);
         }

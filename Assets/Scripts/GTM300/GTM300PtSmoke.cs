@@ -180,6 +180,12 @@ namespace Panacea.GTM300
                 yield return TestSync(speech, signs, folder);
                 yield break;
             }
+            if (Array.IndexOf(args, "-gtmPtPhrases") >= 0)
+            {
+                yield return TestDemos(speech, signs, true);
+                Application.Quit(demosPassed ? 0 : 3);
+                yield break;
+            }
             yield return Capture(Path.Combine(folder, "idle.png"));
             yield return new WaitForSecondsRealtime(.5f);
             var observed = new List<string>();
@@ -483,9 +489,8 @@ namespace Panacea.GTM300
                 Vector2 leftTop = camera.WorldToViewportPoint(corners[1]);
                 Vector2 rightTop = camera.WorldToViewportPoint(corners[2]);
                 if (rightTop.x <= leftTop.x) return -1;
-                float panelLeft = Mathf.Min(leftTop.x, camera.WorldToViewportPoint(corners[0]).x);
                 ((RectTransform)tuner.avatarObject).GetWorldCorners(corners);
-                float clearance = 1, sideGap = 1;
+                float clearance = 1;
                 for (int i = 0; i < 2; i++)
                 {
                     var point = corners[0] + (corners[3]-corners[0]) * (i == 0 ? .06f : .84f)
@@ -493,10 +498,8 @@ namespace Panacea.GTM300
                     Vector2 p = camera.WorldToViewportPoint(point);
                     float t = (p.x-leftTop.x)/(rightTop.x-leftTop.x);
                     clearance = Mathf.Min(clearance, p.y-Mathf.LerpUnclamped(leftTop.y, rightTop.y, t));
-                    var top = camera.WorldToViewportPoint(point + (corners[1]-corners[0]) * .83f);
-                    sideGap = Mathf.Min(sideGap, panelLeft - Mathf.Max(p.x, top.x));
                 }
-                return Mathf.Max(clearance, sideGap);
+                return clearance;
             }
             float Bounds(Camera camera, Transform target, Rect region)
             {
@@ -552,8 +555,9 @@ namespace Panacea.GTM300
             Vector2 centre = left.WorldToViewportPoint(avatarRect.position);
             Vector2 captionCentre = left.WorldToViewportPoint(captionRect.position);
             var preset = tuner.CurrentLayout();
-            bool lowerLeft = preset.avatarSizeLevel == 1 && centre.x < .30f && centre.y < .45f &&
-                captionCentre.x > .5f && captionCentre.y < .30f && CaptionClearance(left) >= .01f &&
+            bool lowerLeft = centre.x < .36f && captionCentre.x < .36f &&
+                Mathf.Abs(centre.x-captionCentre.x) < .04f && centre.y > captionCentre.y &&
+                captionCentre.y < .22f && centre.y < .64f && CaptionClearance(left) >= .01f &&
                 Bounds(left, avatarRect, Rect.MinMaxRect(.06f,.06f,.84f,.89f)) >= .029f &&
                 Bounds(left, captionRect, new Rect(0,0,1,1)) >= .029f;
             Debug.Log($"[PT-DOCK] success={lowerLeft} avatar={centre:F3} caption={captionCentre:F3} size={preset.avatarSizeLevel} gap={CaptionClearance(left):F3}");
@@ -755,7 +759,7 @@ namespace Panacea.GTM300
             Application.Quit(ok ? 0 : 6);
         }
 
-        private IEnumerator TestDemos(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs)
+        private IEnumerator TestDemos(GTM300KoreanSpeechCaption speech, GTM300SignVideoPlayer signs, bool all = false)
         {
             var sync = new GTM300PtSyncCheck();
             StartCoroutine(sync.Watch(speech, signs));
@@ -769,25 +773,43 @@ namespace Panacea.GTM300
                 ? Mathf.Clamp(n, 1, 50) : 1;
             float started = Time.realtimeSinceStartup;
             int initial = signs.Completed;
+            int[] order = all ? Enumerable.Range(1, GTM300PtLexicon.Phrases.Length).ToArray() : GTM300PtLexicon.DemoOrder;
+            var row = speech.captionText.transform.parent.Find("Keywords");
+            int multiple = 0, single = 0, textOnly = 0;
             for (int round = 0; round < cycles; ++round)
-            foreach (int number in GTM300PtLexicon.DemoOrder)
+            foreach (int number in order)
             {
                 played.Clear();
                 int startCount = signs.Completed;
                 string text = GTM300PtLexicon.Phrases[number-1];
-                var expected = pt.Match(text).Motions.Select(x=>x.WordId).ToArray();
-                speech.ShowExample(number);
+                var result = pt.Match(text);
+                var expected = result.Motions.Select(x=>x.WordId).ToArray();
+                if (all) speech.ShowNextTestPhrase(true);
+                else speech.ShowExample(number);
+                // Text-only prompts must also reach the canvas before reset.
+                yield return new WaitForEndOfFrame();
+                var labels = row.GetComponentsInChildren<UnityEngine.UI.Text>()
+                    .Select(label => label.text).ToArray();
                 float limit = Time.realtimeSinceStartup+36;
                 while (signs.Busy && Time.realtimeSinceStartup < limit) yield return null;
-                bool ok = !signs.Busy && signs.Failed == 0 && expected.Length >= 2 && expected.Length <= 3 &&
+                bool ok = !signs.Busy && signs.Failed == 0 && (all || expected.Length >= 2) && expected.Length <= 3 &&
+                    labels.Length >= 2 && labels.Length <= 3 && labels.SequenceEqual(result.Keywords) &&
                     played.SequenceEqual(expected) && signs.Completed-startCount == expected.Length &&
                     speech.captionText.text.Replace('\n',' ') == text;
-                Debug.Log($"[PT-DEMO] #{number} ok={ok} sequence={string.Join(",",played)}");
+                if (played.Count > 1) multiple++;
+                else if (played.Count == 1) single++;
+                else textOnly++;
+                Debug.Log($"[PT-DEMO] #{number} ok={ok} sequence={string.Join(",",played)} keywords={string.Join(",",labels)}");
                 demosPassed &= ok;
                 speech.ResetCaption();
             }
             signs.OnSign -= Record;
-            demosPassed &= sync.Finish(25 * cycles);
+            demosPassed &= sync.Finish((all ? 37 : 25) * cycles);
+            if (all)
+            {
+                demosPassed &= multiple == 13*cycles && single == 6*cycles && textOnly == 3*cycles;
+                Debug.Log($"[PT-PHRASES] success={demosPassed} multi={multiple} single={single} textOnly={textOnly}");
+            }
             Debug.Log($"[PT-DEMO] success={demosPassed} cycles={cycles} completed={signs.Completed-initial} elapsed={Time.realtimeSinceStartup-started:F1} primed={signs.Primed} resumes={signs.Resumes}");
         }
 
