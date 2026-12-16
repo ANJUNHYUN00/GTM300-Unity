@@ -162,7 +162,7 @@ namespace Panacea.GTM300
             }
             if (Array.IndexOf(Environment.GetCommandLineArgs(), "-gtmPtFit") >= 0)
             {
-                yield return CheckFit(tuner, speech, folder);
+                yield return CheckFit(tuner, speech, signs, folder);
                 yield break;
             }
             if (Array.IndexOf(args, "-gtmPtLatency") >= 0 || Array.IndexOf(args, "-gtmPtField") >= 0)
@@ -462,7 +462,8 @@ namespace Panacea.GTM300
             Application.Quit(ok ? 0 : 7);
         }
 
-        private IEnumerator CheckFit(GTM300RuntimeTuner tuner, GTM300KoreanSpeechCaption speech, string folder)
+        private IEnumerator CheckFit(GTM300RuntimeTuner tuner, GTM300KoreanSpeechCaption speech,
+                                     GTM300SignVideoPlayer signs, string folder)
         {
             var left = GameObject.Find("EyeLeft")?.GetComponent<Camera>();
             var right = GameObject.Find("EyeRight")?.GetComponent<Camera>();
@@ -482,8 +483,9 @@ namespace Panacea.GTM300
                 Vector2 leftTop = camera.WorldToViewportPoint(corners[1]);
                 Vector2 rightTop = camera.WorldToViewportPoint(corners[2]);
                 if (rightTop.x <= leftTop.x) return -1;
+                float panelLeft = Mathf.Min(leftTop.x, camera.WorldToViewportPoint(corners[0]).x);
                 ((RectTransform)tuner.avatarObject).GetWorldCorners(corners);
-                float clearance = 1;
+                float clearance = 1, sideGap = 1;
                 for (int i = 0; i < 2; i++)
                 {
                     var point = corners[0] + (corners[3]-corners[0]) * (i == 0 ? .06f : .84f)
@@ -491,8 +493,10 @@ namespace Panacea.GTM300
                     Vector2 p = camera.WorldToViewportPoint(point);
                     float t = (p.x-leftTop.x)/(rightTop.x-leftTop.x);
                     clearance = Mathf.Min(clearance, p.y-Mathf.LerpUnclamped(leftTop.y, rightTop.y, t));
+                    var top = camera.WorldToViewportPoint(point + (corners[1]-corners[0]) * .83f);
+                    sideGap = Mathf.Min(sideGap, panelLeft - Mathf.Max(p.x, top.x));
                 }
-                return clearance;
+                return Mathf.Max(clearance, sideGap);
             }
             float Bounds(Camera camera, Transform target, Rect region)
             {
@@ -542,12 +546,28 @@ namespace Panacea.GTM300
                 yield return null;
             }
             tuner.ResetToDefault();
+            // Test the actual startup preset separately from the coupled size sweep.
+            var avatarRect = (RectTransform)tuner.avatarObject;
+            var captionRect = (RectTransform)tuner.captionObject;
+            Vector2 centre = left.WorldToViewportPoint(avatarRect.position);
+            Vector2 captionCentre = left.WorldToViewportPoint(captionRect.position);
+            var preset = tuner.CurrentLayout();
+            bool lowerLeft = preset.avatarSizeLevel == 1 && centre.x < .30f && centre.y < .45f &&
+                captionCentre.x > .5f && captionCentre.y < .30f && CaptionClearance(left) >= .01f &&
+                Bounds(left, avatarRect, Rect.MinMaxRect(.06f,.06f,.84f,.89f)) >= .029f &&
+                Bounds(left, captionRect, new Rect(0,0,1,1)) >= .029f;
+            Debug.Log($"[PT-DOCK] success={lowerLeft} avatar={centre:F3} caption={captionCentre:F3} size={preset.avatarSizeLevel} gap={CaptionClearance(left):F3}");
+            float deadline = Time.realtimeSinceStartup + 15;
+            while (signs.Busy && signs.Progress < .30 && Time.realtimeSinceStartup < deadline) yield return null;
             yield return Capture(Path.Combine(folder,"fit.png"));
+            // Let both clips finish before shutting down the Windows decoder.
+            while (signs.Busy && Time.realtimeSinceStartup < deadline) yield return null;
+            lowerLeft &= !signs.Busy && signs.Completed == 2 && signs.Failed == 0;
             tuner.PreviewDevices();
             yield return null;
             yield return new WaitForEndOfFrame();
             Debug.Log($"[PT-DEVICE] inputCount={speech.InputDevices.Length} matchingInput={speech.IsGlassesMicrophoneDetected} recording={speech.offlineWhisper.IsRecording}");
-            bool ok = rendered && checkedViews == 1000 && pcViews == 750 && errors == 0;
+            bool ok = rendered && lowerLeft && checkedViews == 1000 && pcViews == 750 && errors == 0;
             Debug.Log($"[PT-FIT] success={ok} views={checkedViews} margin={margin:F3} handGap={handGap:F3} desktop={pcViews} desktopMargin={pcMargin:F3} errors={errors}");
             Application.Quit(ok ? 0 : 8);
         }

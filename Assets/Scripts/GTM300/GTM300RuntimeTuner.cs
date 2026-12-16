@@ -61,7 +61,8 @@ namespace Panacea.GTM300
         private Vector3 avatarPos,  captionPos;
         private float   avatarScale = 1f, captionScale = 1f;
         // 0=가장 작음/왼쪽/아래, 2=기본(가운데), 4=가장 큼/오른쪽/위.
-        private int avatarHorizontalLevel = 2, avatarVerticalLevel = 2, avatarSizeLevel = 2;
+        private int avatarHorizontalLevel, avatarVerticalLevel, avatarSizeLevel;
+        internal bool AvatarOnLeft => avatarHorizontalLevel < 2;
         private int captionHorizontalLevel = 2, captionVerticalLevel = 2, captionSizeLevel = 2;
         private GTM300EyeMode eyeMode;
         private ComponentMode componentMode;
@@ -224,7 +225,8 @@ namespace Panacea.GTM300
 
         private void ResetLevels()
         {
-            avatarHorizontalLevel = avatarVerticalLevel = avatarSizeLevel = 2;
+            avatarHorizontalLevel = avatarVerticalLevel = 0;
+            avatarSizeLevel = 1;
             captionHorizontalLevel = captionVerticalLevel = captionSizeLevel = 2;
         }
 
@@ -385,9 +387,74 @@ namespace Panacea.GTM300
                 Vector2 delta = new Vector2(Mathf.Clamp(0, inset-low.x, 1-inset-high.x),
                                             Mathf.Clamp(0, minY, maxY));
                 if (delta.sqrMagnitude < .0000001f) return;
-                Vector3 centre = eye.WorldToViewportPoint(canvas.position);
-                canvas.position += eye.ViewportToWorldPoint(centre + (Vector3)delta) - eye.ViewportToWorldPoint(centre);
+                ShiftViewport(canvas, eye, delta);
             }
+        }
+
+        // The visible signing area includes the lowered and fully extended hands.
+        private static readonly Rect SigningArea = Rect.MinMaxRect(.06f, .06f, .84f, .89f);
+
+        private static Rect ProjectedArea(RectTransform canvas, Rect region, Camera eye)
+        {
+            var other = GTM300EyeLayout.OtherActiveEye(eye);
+            Vector2 low = Vector2.positiveInfinity, high = Vector2.negativeInfinity;
+            void Include(Vector2 p)
+            {
+                low = Vector2.Min(low, p);
+                high = Vector2.Max(high, p);
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                var uv = new Vector2(i < 2 ? region.xMin : region.xMax, i % 2 == 0 ? region.yMin : region.yMax);
+                var world = canvas.TransformPoint(Rect.NormalizedToPoint(canvas.rect, uv));
+                Include(eye.WorldToViewportPoint(world));
+                if (other != null) Include(other.WorldToViewportPoint(world));
+            }
+            return Rect.MinMaxRect(low.x, low.y, high.x, high.y);
+        }
+
+        private static void ShiftViewport(Transform target, Camera eye, Vector2 delta)
+        {
+            var centre = eye.WorldToViewportPoint(target.position);
+            target.position += eye.ViewportToWorldPoint(centre + (Vector3)delta) - eye.ViewportToWorldPoint(centre);
+        }
+
+        // Keep the lower-left pose beside the caption. If either lens is too
+        // narrow, use the existing vertical clearance instead of covering text.
+        private bool TryLowerLeft(Camera eye, RectTransform caption)
+        {
+            if (eye == null || avatarHorizontalLevel != 0 || avatarVerticalLevel > 1 ||
+                !(avatarObject is RectTransform avatar) || (caption != null && captionHorizontalLevel < 2))
+                return false;
+
+            var hands = ProjectedArea(avatar, SigningArea, eye);
+            var panel = new Rect(0, 0, 1, 1);
+            var label = caption != null ? ProjectedArea(caption, panel, eye) : default;
+            const float gap = .018f;
+            // A 16:10 PC preview can have less width than the glasses. Keep
+            // the font size and reserve a little extra space for lens tilt.
+            float room = 1 - .075f - label.width - gap;
+            if (room < hands.width)
+            {
+                if (room < hands.width * .82f) return false;
+                avatar.localScale *= room / hands.width;
+                hands = ProjectedArea(avatar, SigningArea, eye);
+            }
+            float left = Mathf.Clamp(1 - .035f - label.width - gap - hands.width, .032f, .045f);
+            float bottom = .072f + avatarVerticalLevel * avatarViewportStep;
+            ShiftViewport(avatar, eye, new Vector2(left - hands.xMin, bottom - hands.yMin));
+            FitToEyes(avatar, eye, SigningArea);
+            if (caption == null) return true;
+
+            hands = ProjectedArea(avatar, SigningArea, eye);
+            float shift = Mathf.Max(0, hands.xMax + gap - label.xMin);
+            ShiftViewport(caption, eye, new Vector2(shift, 0));
+            FitToEyes(caption, eye, panel);
+            if (ProjectedArea(caption, panel, eye).xMin - hands.xMax >= .012f) return true;
+            avatar.localPosition = avatarPos;
+            avatar.localScale = avatarBaseScale * avatarScale;
+            caption.localPosition = captionPos;
+            return false;
         }
 
         // =====================================================================
@@ -419,7 +486,9 @@ namespace Panacea.GTM300
                 avatarObject.localPosition = avatarPos;
                 avatarObject.localScale = avatarBaseScale * avatarScale;
                 var below = componentMode == ComponentMode.AvatarAndCaption ? captionObject as RectTransform : null;
-                FitToEyes(avatarObject, eye, Rect.MinMaxRect(.06f,.06f,.84f,.89f), below);
+                if (!TryLowerLeft(eye, below))
+                    FitToEyes(avatarObject, eye, SigningArea, below);
+                if (below != null) captionPos = below.localPosition;
                 avatarPos = avatarObject.localPosition;
                 var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
                 if (photo != null) photo.SetHome(avatarPos);
@@ -572,7 +641,7 @@ namespace Panacea.GTM300
             // 새 안경 화면 좌표 방식에선 의미가 달라 자동 적용하지 않습니다.
             if (s.version < 4)
             {
-                Debug.Log("[GTM300-TUNER] 이전 레이아웃은 무시하고 아바타 상단·자막 하단 기준을 사용합니다.");
+                Debug.Log("[GTM300-TUNER] 이전 저장 형식이므로 기본 배치를 사용합니다.");
                 return;
             }
 

@@ -24,6 +24,7 @@ namespace Panacea.GTM300
         private readonly RectTransform meter, action;
         private readonly Shader glass = Resources.Load<Shader>("GTM300Glass");
         private int width, height;
+        private bool onRight;
         private int lastIndex = -1;
         private Phase previous;
         private string lastNotice;
@@ -114,15 +115,17 @@ namespace Panacea.GTM300
 
         private static string Seconds(float ms) => ms < 0 ? "—" : $"{ms/1000:F2}초";
 
-        internal void Refresh(GTM300PtFieldCheck check)
+        internal void Refresh(GTM300PtFieldCheck check, bool guideOnRight)
         {
-            if (width != Screen.width || height != Screen.height)
+            if (width != Screen.width || height != Screen.height || onRight != guideOnRight)
             {
+                onRight = guideOnRight;
                 width = Screen.width;
                 height = Screen.height;
                 float scale = Mathf.Min(width/1440f, height/810f);
                 panel.localScale = Vector3.one * scale;
-                panel.anchoredPosition = new Vector2(24,-24)*scale;
+                float x = onRight ? width - (panel.rect.width + 24)*scale : 24*scale;
+                panel.anchoredPosition = new Vector2(x, -24*scale);
             }
             var mic = check.Mic;
             if (check.State == Phase.Listen)

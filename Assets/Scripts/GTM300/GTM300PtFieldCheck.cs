@@ -156,7 +156,7 @@ namespace Panacea.GTM300
                     State = Phase.Listen;
                 }
             }
-            view.Refresh(this);
+            view.Refresh(this, tuner.AvatarOnLeft);
         }
 
         private void Receive(string text, float ended)

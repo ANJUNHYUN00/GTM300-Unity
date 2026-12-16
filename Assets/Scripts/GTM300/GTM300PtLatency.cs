@@ -265,11 +265,11 @@ namespace Panacea.GTM300
                 for (int x=0; x<frame.width; x+=3)
                 {
                     var pixel = pixels[y*frame.width+x];
-                    if (y >= frame.height-4 && x < frame.width/4 && pixel.g > 36) ++clipped;
+                    if (y >= frame.height-4 && x > frame.width*3/4 && pixel.g > 36) ++clipped;
                     if (pixel.g < 120) continue;
-                    if (x < frame.width/4 && y > frame.height*2/3) ++guidePixels;
-                    if (x > frame.width*2/5 && x < frame.width*3/5 && y > frame.height/2) ++avatarPixels;
-                    if (x > frame.width/3 && y < frame.height/3) ++captionPixels;
+                    if (x > frame.width*3/4 && y > frame.height*2/3) ++guidePixels;
+                    if (x < frame.width/3 && y > frame.height/4 && y < frame.height*2/3) ++avatarPixels;
+                    if (x > frame.width*2/5 && y < frame.height/3) ++captionPixels;
                 }
                 rendered &= guidePixels > 50 && avatarPixels > 50 && captionPixels > 50 && clipped == 0;
                 Debug.Log($"[PT-FIELD-VIEW] {name} guide={guidePixels} avatar={avatarPixels} caption={captionPixels} clipped={clipped}");
