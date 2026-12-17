@@ -246,6 +246,8 @@ namespace Panacea.GTM300
                 captionBaseScale = Vector3.one * (cap/1180f);
                 float capEdge = Mathf.Min(.5f, cap*.5f/width + .04f);
                 float cx = Mathf.Lerp(capEdge, 1-capEdge, captionHorizontalLevel/4f);
+                // Nudge only the leftmost stack. The avatar shares this centre.
+                if (captionHorizontalLevel == 0) cx -= .008f;
                 float ch = cap * 310 / 1180 / height;
                 float cy = Mathf.Clamp(.21f + (captionVerticalLevel-2)*captionViewportGapStep, .06f+ch/2, .4f);
                 // Resting fingertips extend down to 6% of the source image.
@@ -346,7 +348,8 @@ namespace Panacea.GTM300
         // The two calibrated projections have different offsets and a slight tilt.
         // Fit the union of their projected corners, not just the canvas centre.
         // Run on layout changes only, so head tracking never triggers a reflow.
-        private static void FitToEyes(Transform target, Camera eye, Rect area, RectTransform caption = null)
+        private static void FitToEyes(Transform target, Camera eye, Rect area, RectTransform caption = null,
+                                      float leftInset = .03f)
         {
             if (eye == null || !(target is RectTransform canvas)) return;
             const float inset = .03f;
@@ -392,7 +395,7 @@ namespace Panacea.GTM300
                     canvas.localScale *= Mathf.Max(.5f, 1-(minY-maxY+.004f)/extent.y);
                     continue;
                 }
-                Vector2 delta = new Vector2(Mathf.Clamp(0, inset-low.x, 1-inset-high.x),
+                Vector2 delta = new Vector2(Mathf.Clamp(0, leftInset-low.x, 1-inset-high.x),
                                             Mathf.Clamp(0, minY, maxY));
                 if (delta.sqrMagnitude < .0000001f) return;
                 ShiftViewport(canvas, eye, delta);
@@ -426,7 +429,8 @@ namespace Panacea.GTM300
             {
                 captionObject.localPosition = captionPos;
                 captionObject.localScale    = captionBaseScale * captionScale;
-                FitToEyes(captionObject, eye, new Rect(0,0,1,1));
+                FitToEyes(captionObject, eye, new Rect(0,0,1,1),
+                          leftInset: captionHorizontalLevel == 0 ? .024f : .03f);
                 captionPos = captionObject.localPosition;
                 var canvas = captionObject.GetComponent<Canvas>();
                 if (canvas != null) canvas.worldCamera = eye;

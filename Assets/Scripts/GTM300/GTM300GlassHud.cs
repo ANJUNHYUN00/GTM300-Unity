@@ -84,7 +84,7 @@ namespace Panacea.GTM300
             if (old != null) old.enabled = false;
             foreach (var fx in main.GetComponents<Shadow>()) fx.enabled = false;
             var backdrop = RectOf(panel, "Glass", 1180, 310, 0, 0);
-            Pane(backdrop, 57, 0);
+            Pane(backdrop, 57, 0).SetFloat("_Stroke", 0);
             backdrop.SetAsFirstSibling();
             body = Label(main.rectTransform, 53, 22, Color.white);
             highlight = body.gameObject.AddComponent<GTM300CaptionHighlight>();

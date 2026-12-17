@@ -374,17 +374,25 @@ namespace Panacea.GTM300
 
         private static bool CheckBackground(GTM300OfflineWhisperStt engine)
         {
-            // Exercise the microphone ring and end-of-speech logic, including
-            // one short tap. There must be no pending transcript to display.
+            // A fan and tap, then intermittent hiss, repeated clicks and a beep.
+            // No segment should reach Whisper, even after the silence timeout.
             var samples = new float[Hz*4];
-            for (int i = 0; i < samples.Length; ++i)
+            for (int i = 0; i < Hz*3/2; ++i)
                 samples[i] = .026f*(float)Math.Sin(2*Math.PI*120*i/Hz);
             for (int i = Hz; i < Hz+Block; ++i) samples[i] += .14f;
+            var random = new System.Random(300);
+            for (int i = Hz*2; i < Hz*2+10*Block; ++i)
+                samples[i] = .04f*(float)(2*random.NextDouble()-1);
+            for (int i = 0; i < 5; ++i) samples[Hz*5/2 + 2*i*Block] = .8f;
+            for (int i = Hz*3; i < Hz*3+10*Block; ++i)
+                samples[i] = .02f*(float)Math.Sin(2*Math.PI*650*i/Hz);
             var clip = AudioClip.Create("PT background", samples.Length, 1, Hz, false);
             bool written = clip.SetData(samples, 0);
             if (written) engine.TestAudio(clip);
             UnityEngine.Object.Destroy(clip);
-            return written && !engine.IsRecording && !engine.HasPendingAudio;
+            bool clean = written && !engine.IsRecording && !engine.HasPendingAudio;
+            Debug.Log($"[PT-LAG] backgroundRejected={clean}");
+            return clean;
         }
 
     }

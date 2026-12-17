@@ -183,7 +183,58 @@ namespace Panacea.GTM300.EditorTools
             }
             if (!rejected || !gate.Observe(.07f, .015f, out _))
                 throw new InvalidDataException("배경음 중 발화 누락");
+            foreach (int rate in new[] { 8000, 16000, 44100, 48000 })
+                CheckMicrophoneBlocks(rate, rate > 16000 ? 2 : 1);
             Debug.Log("[PT-VOICE] quiet, reset, steady background and speech OK");
+        }
+
+        private static void CheckMicrophoneBlocks(int rate, int channels)
+        {
+            var gate = new GTM300VoiceGate();
+            gate.Reset(.015f);
+            var block = new float[rate/50*channels];
+            bool Heard()
+            {
+                double energy = 0;
+                foreach (float sample in block) energy += sample*sample;
+                float rms = (float)Math.Sqrt(energy/block.Length);
+                return gate.Observe(rms, .015f, out _, block, rate, channels);
+            }
+            var noise = new System.Random(300);
+            for (int frame = 0; frame < 140; frame++)
+            {
+                // Quiet calibration, intermittent loud hiss and isolated clicks.
+                double level = frame >= 20 && frame%20 < 10 ? .04 : .0002;
+                for (int i = 0; i < block.Length; i++)
+                    block[i] = (float)(level*(2*noise.NextDouble()-1));
+                if (frame >= 20 && frame%20 == 12) block[block.Length/2] = .8f;
+                if (Heard()) throw new InvalidDataException("잡음 감지 오류 " + rate);
+            }
+            foreach (int hz in new[] { 60, 650 })
+            {
+                for (int frame = 0; frame < 10; frame++)
+                {
+                    for (int i = 0; i < block.Length; i++)
+                    {
+                        double phase = 2*Math.PI*hz*(frame*rate/50+i/channels)/rate;
+                        block[i] = (float)(.05*Math.Sin(phase) + .0002*(noise.NextDouble()*2-1));
+                    }
+                    if (Heard()) throw new InvalidDataException("단일 주파수 잡음 감지 오류 " + rate);
+                }
+                Array.Clear(block, 0, block.Length);
+                for (int frame = 0; frame < 15; frame++) Heard();
+            }
+            for (int frame = 0; frame < 6; frame++)
+            {
+                for (int i = 0; i < block.Length; i++)
+                {
+                    double phase = 2*Math.PI*175*(frame*rate/50+i/channels)/rate;
+                    block[i] = (float)(.005*Math.Sin(phase) + .002*Math.Sin(phase*3));
+                }
+                if (Heard() != (frame > 0)) throw new InvalidDataException("짧은 유성음 감지 오류 " + rate);
+            }
+            gate.EndPhrase();
+            if (Heard()) throw new InvalidDataException("발화 종료 후 감지 상태 유지 " + rate);
         }
 
         [MenuItem("GTM300/8e. PT Windows 빌드", false, 77)]

@@ -7,6 +7,9 @@ namespace Panacea.GTM300
     public sealed class GTM300VoiceGate
     {
         private readonly float[] recent = new float[12];
+        private readonly float[] pitchFrame = new float[320];
+        private int candidate, hold, pending;
+        internal int LeadBlocks { get; private set; }
         private int count, next, sinceOnset;
         private float peak;
         public bool Calibrated { get; private set; }
@@ -15,16 +18,17 @@ namespace Panacea.GTM300
 
         public void Reset(float threshold)
         {
-            count = next = sinceOnset = 0;
+            count = next = 0;
+            EndPhrase();
             Calibrated = false;
-            peak = Background = 0;
+            Background = 0;
             Threshold = threshold;
         }
 
         public void EndPhrase()
         {
             peak = 0;
-            sinceOnset = 0;
+            sinceOnset = candidate = hold = pending = LeadBlocks = 0;
         }
 
         // Decoder copy only, at 16 kHz. Look for one dominant low tone in
@@ -71,7 +75,56 @@ namespace Panacea.GTM300
             return false;
         }
 
-        public bool Observe(float rms, float nominal, out bool backgroundOnly)
+        // Require pitch at speech onset. Two periodic blocks in a short
+        // window reject individual taps. The ring's pre-roll keeps the consonants
+        // before the first vowel, and the rest of the word can be unvoiced.
+        private bool HasPitch(float[] block, int rate, int channels)
+        {
+            // Average down to roughly 8 kHz. Pre-emphasis reduces rumble. Use
+            // the energy of the whole frame so a single impulse cannot pass.
+            int stride = Math.Max(1, rate / 8000) * channels;
+            int n = block.Length / stride;
+            double energy = 0;
+            float previous = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float sample = 0;
+                for (int j = 0; j < stride; j++) sample += block[i*stride+j];
+                float value = i == 0 ? 0 : sample - .9f*previous;
+                previous = sample;
+                pitchFrame[i] = value;
+                energy += value*value;
+            }
+            if (energy <= 0 || IsSingleTone(n)) return false;
+            // A 20 ms block contains 1.5 to 8 periods at 75–400 Hz.
+            for (int lag = n/8; lag <= n*2/3; ++lag)
+            {
+                double sum = 0;
+                for (int i = lag; i < n; ++i) sum += pitchFrame[i] * pitchFrame[i-lag];
+                if (sum > .29*energy) return true;
+            }
+            return false;
+        }
+
+        // A beep or mains buzz can also repeat at a voice lag. For a sinusoid
+        // the sum of samples 1 ms either side is a constant times the centre.
+        // Reject only a very close fit so harmonics in vowels still qualify.
+        private bool IsSingleTone(int n)
+        {
+            int offset = n/20;
+            double centre = 0, sides = 0, cross = 0;
+            for (int i = offset+1; i < n-offset; i++)
+            {
+                double a = pitchFrame[i], b = pitchFrame[i-offset] + pitchFrame[i+offset];
+                centre += a*a;
+                sides += b*b;
+                cross += a*b;
+            }
+            return centre > 0 && sides - cross*cross/centre < .02*centre;
+        }
+
+        public bool Observe(float rms, float nominal, out bool backgroundOnly,
+                            float[] block = null, int rate = 16000, int channels = 1)
         {
             recent[next] = rms;
             next = (next+1) % recent.Length;
@@ -100,10 +153,31 @@ namespace Panacea.GTM300
 
             // In a quiet room, lower the onset threshold. Follow the speaker's
             // peak within the phrase to keep trailing breaths out of the tail.
-            float speech = Calibrated ? Math.Min(nominal, Math.Max(nominal*.08f, peak*.08f)) : nominal;
+            if (candidate > 0) candidate--;
+            if (hold > 0) hold--;
+            float floor = hold > 0 ? .08f : .12f;
+            float speech = Calibrated ? Math.Min(nominal, Math.Max(nominal*floor, peak*.08f)) : nominal;
             Threshold = Math.Max(Background*1.35f, (float)Math.Sqrt(Background*Background + speech*speech));
             if (sinceOnset > 0) sinceOnset++;
-            if (rms < Threshold) return false;
+            LeadBlocks = 0;
+            if (rms < Threshold) { pending = 0; return false; }
+            if (block != null)
+            {
+                if (HasPitch(block, rate, channels))
+                {
+                    if (hold == 0 && candidate == 0) candidate = 6;
+                    else
+                    {
+                        hold = 9; // 160 ms for soft or unvoiced syllables.
+                        candidate = 0;
+                    }
+                }
+                // Preserve the original start of a confirmed word. Moving the
+                // decoder window forward can drop its first consonant.
+                if (hold == 0) { pending = Math.Min(6, pending+1); return false; }
+                LeadBlocks = pending;
+                pending = 0;
+            }
             if (sinceOnset == 0) sinceOnset = 1;
             peak = Math.Max(peak, rms);
             return true;

@@ -5,6 +5,7 @@ Shader "GTM300/Glass"
         [PerRendererData] _MainTex ("Texture", 2D) = "white" {}
         _Shape ("Width height radius style", Vector) = (1000,280,55,0)
         _Active ("Active", Range(0,1)) = 0
+        _Stroke ("Panel stroke", Range(0,1)) = 1
     }
     SubShader
     {
@@ -17,7 +18,7 @@ Shader "GTM300/Glass"
             #pragma fragment frag
             #include "UnityCG.cginc"
             float4 _Shape;
-            float _Active;
+            float _Active, _Stroke;
             struct v2f { float4 vertex: SV_POSITION; float2 uv: TEXCOORD0; fixed4 color: COLOR; };
             v2f vert(appdata_full v)
             {
@@ -56,8 +57,8 @@ Shader "GTM300/Glass"
                     color = lerp(float3(.06,.095,.16),float3(.14,.205,.285),uv.y);
                     color += float3(.035,.08,.10)*pow(saturate(1-uv.x),3)*uv.y;
                     color += float3(.055,.035,.08)*uv.x*(1-uv.y);
-                    color += edge*highlight*.86 + exp(min(sd,0)*.075)*.034;
-                    alpha *= .87 + edge*.12;
+                    color += _Stroke * (edge*highlight*.86 + exp(min(sd,0)*.075)*.034);
+                    alpha *= .87 + _Stroke*edge*.12;
                 }
                 #ifndef UNITY_COLORSPACE_GAMMA
                     color = GammaToLinearSpace(color);

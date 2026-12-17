@@ -501,7 +501,7 @@ namespace Panacea.GTM300
                 }
                 return clearance;
             }
-            float Bounds(Camera camera, Transform target, Rect region)
+            float Bounds(Camera camera, Transform target, Rect region, float leftAllowance = 0)
             {
                 var rect = (RectTransform)target;
                 rect.GetWorldCorners(corners);
@@ -512,7 +512,7 @@ namespace Panacea.GTM300
                         + (corners[1]-corners[0]) * (i == 1 || i == 2 ? region.yMax : region.yMin);
                     var p = camera.WorldToViewportPoint(world);
                     if (p.z < camera.nearClipPlane || p.z > camera.farClipPlane) return -1;
-                    inset = Mathf.Min(inset, Mathf.Min(p.x, 1-p.x), Mathf.Min(p.y, 1-p.y));
+                    inset = Mathf.Min(inset, Mathf.Min(p.x + leftAllowance, 1-p.x), Mathf.Min(p.y, 1-p.y));
                 }
                 return inset;
             }
@@ -542,7 +542,10 @@ namespace Panacea.GTM300
                         float gap = CaptionClearance(camera);
                         handGap = Mathf.Min(handGap, gap);
                         margin = Mathf.Min(margin, caption, avatar);
-                        if (caption >= .029f && avatar >= .029f && gap >= .01f) continue;
+                        bool leftmost = (opposite == 1 ? 4-x : x) == 0;
+                        bool captionFits = caption >= .029f || (leftmost &&
+                            Bounds(camera, tuner.captionObject, new Rect(0,0,1,1), .006f) >= .029f);
+                        if (captionFits && avatar >= .029f && gap >= .01f) continue;
                         if (++errors <= 5) Debug.LogWarning($"[PT-FIT] {eyes} {camera.name} x={x} y={y} size={size} opposite={opposite} cap={caption:F3} avatar={avatar:F3} handGap={gap:F3}");
                     }
                 }
@@ -555,11 +558,12 @@ namespace Panacea.GTM300
             Vector2 centre = left.WorldToViewportPoint(avatarRect.position);
             Vector2 captionCentre = left.WorldToViewportPoint(captionRect.position);
             var preset = tuner.CurrentLayout();
-            bool lowerLeft = centre.x < .36f && captionCentre.x < .36f &&
-                Mathf.Abs(centre.x-captionCentre.x) < .04f && centre.y > captionCentre.y &&
+            bool lowerLeft = captionCentre.x > .28f && captionCentre.x < .29f &&
+                Mathf.Abs(centre.x-captionCentre.x) < .002f && centre.y > captionCentre.y &&
                 captionCentre.y < .22f && centre.y < .64f && CaptionClearance(left) >= .01f &&
                 Bounds(left, avatarRect, Rect.MinMaxRect(.06f,.06f,.84f,.89f)) >= .029f &&
-                Bounds(left, captionRect, new Rect(0,0,1,1)) >= .029f;
+                Bounds(left, captionRect, new Rect(0,0,1,1), .006f) >= .029f &&
+                captionRect.Find("Glass").GetComponent<UnityEngine.UI.Image>().material.GetFloat("_Stroke") == 0;
             Debug.Log($"[PT-DOCK] success={lowerLeft} avatar={centre:F3} caption={captionCentre:F3} size={preset.avatarSizeLevel} gap={CaptionClearance(left):F3}");
             float deadline = Time.realtimeSinceStartup + 15;
             while (signs.Busy && signs.Progress < .30 && Time.realtimeSinceStartup < deadline) yield return null;
