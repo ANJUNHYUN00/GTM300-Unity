@@ -12,5 +12,5 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 28b46903aa3e41719f5b6676b0d75564, type: 3}
   m_Name: GTM300KeywordDictionary
   m_EditorClassIdentifier: 
-  priorityKeywords: 
+  priorityKeywords: "건강, 병원, 의사, 검사, 치료, 통증, 아프다, 체온, 몸, 몸무게, 다리, 팔, 손, 눈, 엉덩이, 숨차다, 피곤하다, 힘"
   excludedKeywords: 

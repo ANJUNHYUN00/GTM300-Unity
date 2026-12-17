@@ -1,0 +1,151 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a5e54316f16d48898b740bec051412ec, type: 3}
+  m_Name: GTM300HealthSignLabelCatalog
+  m_EditorClassIdentifier:
+  labels:
+  - spokenKeyword: 건강
+    aiHubLabel: 건강
+    wordId: WRD1115
+    availability: 0
+  - spokenKeyword: 병원
+    aiHubLabel: 병원
+    wordId: WRD1496
+    availability: 0
+  - spokenKeyword: 의사
+    aiHubLabel: 의사
+    wordId: WRD0163
+    availability: 0
+  - spokenKeyword: 검사
+    aiHubLabel: 검사
+    wordId: WRD0029
+    availability: 0
+  - spokenKeyword: 치료
+    aiHubLabel: 치료
+    wordId: WRD0064
+    availability: 0
+  - spokenKeyword: 통증
+    aiHubLabel: 통증
+    wordId: WRD0689
+    availability: 0
+  - spokenKeyword: 아프
+    aiHubLabel: 아프다
+    wordId: WRD1152
+    availability: 0
+  - spokenKeyword: 체온
+    aiHubLabel: 체온
+    wordId: WRD0288
+    availability: 0
+  - spokenKeyword: 몸무게
+    aiHubLabel: 몸무게
+    wordId: WRD2039
+    availability: 0
+  - spokenKeyword: 몸
+    aiHubLabel: 몸
+    wordId: WRD1253
+    availability: 0
+  - spokenKeyword: 다리
+    aiHubLabel: 다리
+    wordId: WRD1599
+    availability: 0
+  - spokenKeyword: 팔
+    aiHubLabel: 팔
+    wordId: WRD1147
+    availability: 0
+  - spokenKeyword: 손
+    aiHubLabel: 손
+    wordId: WRD1226
+    availability: 0
+  - spokenKeyword: 눈
+    aiHubLabel: 눈
+    wordId: WRD0005
+    availability: 0
+  - spokenKeyword: 엉덩이
+    aiHubLabel: 엉덩이
+    wordId: WRD1270
+    availability: 0
+  - spokenKeyword: 숨차
+    aiHubLabel: 숨차다
+    wordId: WRD0664
+    availability: 0
+  - spokenKeyword: 피곤
+    aiHubLabel: 피곤하다
+    wordId: WRD1158
+    availability: 0
+  - spokenKeyword: 힘
+    aiHubLabel: 힘
+    wordId: WRD1508
+    availability: 0
+  - spokenKeyword: 무게
+    aiHubLabel: 몸무게
+    wordId: WRD2039
+    availability: 1
+  - spokenKeyword: 물
+    aiHubLabel: 음료수
+    wordId: WRD0007
+    availability: 1
+  - spokenKeyword: 무릎
+    aiHubLabel:
+    wordId:
+    availability: 2
+  - spokenKeyword: 허리
+    aiHubLabel:
+    wordId:
+    availability: 2
+  - spokenKeyword: 어깨
+    aiHubLabel:
+    wordId:
+    availability: 2
+  - spokenKeyword: 스쿼트
+    aiHubLabel:
+    wordId:
+    availability: 2
+  - spokenKeyword: 런지
+    aiHubLabel:
+    wordId:
+    availability: 2
+  - spokenKeyword: 앉
+    aiHubLabel: 앉기
+    wordId: CUSTOM_SIT
+    availability: 0
+  - spokenKeyword: 호흡
+    aiHubLabel: 호흡하기
+    wordId: CUSTOM_BREATHE
+    availability: 0
+  - spokenKeyword: 천천히
+    aiHubLabel: 천천히
+    wordId: CUSTOM_SLOWLY
+    availability: 0
+  - spokenKeyword: 멈추
+    aiHubLabel: 멈추다
+    wordId: CUSTOM_STOP
+    availability: 0
+  - spokenKeyword: 쉬
+    aiHubLabel: 쉬다
+    wordId: CUSTOM_REST
+    availability: 0
+  - spokenKeyword: 안녕
+    aiHubLabel: 안녕하세요
+    wordId: CUSTOM_HELLO
+    availability: 0
+  - spokenKeyword: 감사
+    aiHubLabel: 감사합니다
+    wordId: CUSTOM_THANKS
+    availability: 0
+  - spokenKeyword: 괜찮
+    aiHubLabel: 괜찮다
+    wordId: CUSTOM_OKAY
+    availability: 0
+  - spokenKeyword: 푸시업
+    aiHubLabel:
+    wordId:
+    availability: 2

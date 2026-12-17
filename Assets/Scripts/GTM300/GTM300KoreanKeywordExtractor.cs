@@ -9,17 +9,40 @@ using UnityEngine;
 
 namespace Panacea.GTM300
 {
+    // Per-utterance offsets belong to the original transcript, never the shared manifest.
+    public sealed class GTM300SignCue
+    {
+        public GTM300SignManifestItem Item { get; }
+        public string WordId => Item.wordId;
+        public int KeywordIndex { get; }
+        public int Start { get; }
+        public int Length { get; }
+
+        internal GTM300SignCue(GTM300SignManifestItem item, int keywordIndex, int start, int length)
+        {
+            Item = item;
+            KeywordIndex = keywordIndex;
+            Start = start;
+            Length = length;
+        }
+    }
+
     [Serializable]
     public sealed class GTM300KeywordResult
     {
         public string SourceText { get; private set; }
         public string[] Keywords { get; private set; }
-        public string DisplayText => string.Join(" · ", Keywords);
+        public string DisplayText => GTM300TextUtil.Caption(string.Join("  ", Keywords));
 
-        public GTM300KeywordResult(string sourceText, List<string> keywords)
+        public GTM300SignCue[] Motions { get; }
+        public bool CancelSigns { get; }
+        public GTM300KeywordResult(string sourceText, List<string> keywords,
+            GTM300SignCue[] motions = null, bool cancelSigns = false)
         {
             SourceText = sourceText ?? "";
             Keywords = keywords.ToArray();
+            Motions = motions ?? Array.Empty<GTM300SignCue>();
+            CancelSigns = cancelSigns;
         }
     }
 
@@ -49,6 +72,7 @@ namespace Panacea.GTM300
         public GTM300KeywordDictionary keywordDictionary;
 
         public GTM300KeywordResult LastResult { get; private set; }
+        private GTM300PtLexicon pt;
         public event Action<GTM300KeywordResult> OnKeywordsExtracted;
 
         private static readonly Regex TokenPattern = new Regex(@"[가-힣A-Za-z0-9]+", RegexOptions.Compiled);
@@ -73,26 +97,53 @@ namespace Panacea.GTM300
             "에", "의", "와", "과", "도", "만", "로", "라", "야", "아"
         };
 
+        // 건강 안내에서 자주 나오는 활용형은 사전에 등록한 대표어로 모읍니다.
+        // 형태소 분석기 없이도 "아파요"와 "아프다"를 같은 수어 라벨로 연결하기 위한 최소 규칙입니다.
+        private static readonly Dictionary<string, string> HealthInflectionMap =
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "아파", "아프다" }, { "아파요", "아프다" }, { "아프고", "아프다" }, { "아픕니다", "아프다" },
+                { "숨차", "숨차다" }, { "숨차요", "숨차다" }, { "숨이차", "숨차다" }, { "숨이차요", "숨차다" },
+                { "피곤해", "피곤하다" }, { "피곤해요", "피곤하다" },
+                { "힘들어", "힘들다" }, { "힘들어요", "힘들다" },
+                { "아프세요", "아프다" }, { "치료해주세요", "치료" }, { "검사해주세요", "검사" }
+            };
+
         private void Awake()
         {
+            try { pt = new GTM300PtLexicon(Application.streamingAssetsPath); }
+            catch (Exception ex) { Debug.LogWarning("[GTM300-SIGN] 자막 전용 모드 " + ex.Message); }
             if (keywordDictionary == null)
                 keywordDictionary = Resources.Load<GTM300KeywordDictionary>(DictionaryResourcePath);
+        }
+
+        private GTM300KeywordResult MatchPt(string text)
+        {
+            try { return pt?.Match(text); }
+            catch (RegexMatchTimeoutException) { Debug.LogWarning("[GTM300-SIGN] 매칭 시간 초과"); return null; }
+        }
+
+        // A draft may prepare a decoder, but never publish keywords or replace LastResult.
+        internal GTM300SignCue FirstCandidate(string text)
+        {
+            var match = MatchPt(text);
+            return match != null && !match.CancelSigns && match.Motions.Length > 0 ? match.Motions[0] : null;
         }
 
         public void ReceiveSpeechResult(GTM300SpeechResult result)
         {
             if (result == null || string.IsNullOrWhiteSpace(result.Text)) return;
 
-            LastResult = Extract(result.Text, maxKeywordCount,
+            LastResult = MatchPt(result.Text) ?? Extract(GTM300TextUtil.Caption(result.Text), Mathf.Min(3, maxKeywordCount),
                                  ParseKeywordList(CombineDictionaryText(true)),
                                  ParseKeywordList(CombineDictionaryText(false)));
             OnKeywordsExtracted?.Invoke(LastResult);
 
-            var tuner = FindObjectOfType<GTM300RuntimeTuner>();
+            var tuner = GetComponent<GTM300RuntimeTuner>();
             if (tuner != null)
                 tuner.SetExtractedKeywords(LastResult.DisplayText, fallBackToSourceText ? result.Text : "");
 
-            Debug.Log($"[GTM300-KEYWORD] 원문=\"{result.Text}\" → 키워드=\"{LastResult.DisplayText}\"");
+            Debug.Log($"[GTM300-KEYWORD] labels={LastResult.Keywords.Length} signs={LastResult.Motions.Length}");
         }
 
         private string CombineDictionaryText(bool priority)
@@ -223,6 +274,7 @@ namespace Panacea.GTM300
         private static string Normalize(string token)
         {
             string word = token.Trim();
+            if (HealthInflectionMap.TryGetValue(word, out string canonical)) return canonical;
             foreach (string suffix in KoreanSuffixes)
             {
                 if (!word.EndsWith(suffix, StringComparison.Ordinal) || word.Length <= suffix.Length + 1)
@@ -231,6 +283,7 @@ namespace Panacea.GTM300
                 word = word.Substring(0, word.Length - suffix.Length);
                 break;
             }
+            if (HealthInflectionMap.TryGetValue(word, out canonical)) return canonical;
             return word;
         }
 

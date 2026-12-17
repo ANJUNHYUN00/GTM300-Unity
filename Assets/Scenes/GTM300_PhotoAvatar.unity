@@ -139,7 +139,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!224 &583954818
 RectTransform:
   m_ObjectHideFlags: 0
@@ -300,6 +300,7 @@ GameObject:
   - component: {fileID: 948748918}
   - component: {fileID: 948748917}
   - component: {fileID: 948748916}
+  - component: {fileID: 948748920}
   m_Layer: 0
   m_Name: GTM300Controller
   m_TagString: Untagged
@@ -325,9 +326,9 @@ MonoBehaviour:
   fullSentence: "\uC548\uB155\uD558\uC138\uC694, \uBB34\uC5C7\uC744 \uB3C4\uC640\uB4DC\uB9B4\uAE4C\uC694?"
   keywords: "\uC778\uC0AC, \uBB34\uC5C7, \uB3C4\uC6C0"
   keywordFontScale: 1.35
-  defaultAvatarPosition: {x: 0, y: -0.2, z: 1.6}
-  defaultCaptionPosition: {x: 0, y: -0.47, z: 1.6}
-  defaultAvatarScale: 1
+  defaultAvatarPosition: {x: 0, y: 0.12, z: 1.6}
+  defaultCaptionPosition: {x: 0, y: -0.62, z: 1.6}
+  defaultAvatarScale: 1.08
   defaultCaptionScale: 1
   defaultEyeMode: 1
   defaultComponentMode: 1
@@ -336,12 +337,12 @@ MonoBehaviour:
   verticalStep: 0.1
   captionBelowAvatarDistance: 0.42
   viewportHorizontalPadding: 0.1
-  avatarViewportCenterY: 0.4
+  avatarViewportCenterY: 0.66
   avatarViewportStep: 0.1
-  captionViewportGap: 0.15
+  captionViewportGap: 0.42
   captionViewportGapStep: 0.03
   scaleStep: 0.15
-  showPanel: 1
+  showPanel: 0
   windowRect:
     serializedVersion: 2
     x: 24
@@ -396,6 +397,37 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &948748920
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 948748915}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 15ca1d45dc2c78f408dc3de9f39e980d, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  captionText: {fileID: 0}
+  waitingCaption: "\uBC84\uD2BC\uC744 \uB204\uB974\uACE0 \uB9D0\uC500\uD574 \uC8FC\uC138\uC694."
+  improveCaptionReadability: 1
+  useCaptionBackdrop: 1
+  captionBackdropColor: {r: 0.02, g: 0.04, b: 0.08, a: 0.72}
+  pushToTalkKey: 32
+  initialSilenceTimeoutSeconds: 8
+  autoSilenceTimeoutSeconds: 4
+  showDesktopControl: 0
+  preferredMicrophoneName:
+  preferredMicrophoneKeywords:
+  - GTM
+  - PANACEA
+  - USB Audio
+  - USB PnP
+  requireGlassesMicrophone: 0
+  showTestControls: 0
+  publishTestResults: 1
+  resultRouter: {fileID: 0}
 --- !u!1 &1039883018
 GameObject:
   m_ObjectHideFlags: 0
@@ -461,7 +493,6 @@ RectTransform:
   m_LocalScale: {x: 0.000546875, y: 0.000546875, z: 0.000546875}
   m_ConstrainProportionsScale: 0
   m_Children:
-  - {fileID: 583954818}
   m_Father: {fileID: 1039883019}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
@@ -653,7 +684,7 @@ RectTransform:
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
   m_AnchoredPosition: {x: 0, y: -0.47}
-  m_SizeDelta: {x: 600, y: 220}
+  m_SizeDelta: {x: 860, y: 260}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &2081405739
 MonoBehaviour:
@@ -759,11 +790,11 @@ MonoBehaviour:
       m_Calls: []
   m_FontData:
     m_Font: {fileID: 10102, guid: 0000000000000000e000000000000000, type: 0}
-    m_FontSize: 44
+    m_FontSize: 52
     m_FontStyle: 0
     m_BestFit: 0
     m_MinSize: 10
-    m_MaxSize: 40
+    m_MaxSize: 52
     m_Alignment: 1
     m_AlignByGeometry: 0
     m_RichText: 1

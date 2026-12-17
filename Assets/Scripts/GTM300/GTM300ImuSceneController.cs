@@ -69,6 +69,15 @@ namespace Panacea.GTM300
             }
 
             DisableCameraBackground();
+            // This head-locked scene does not start the RGB tracker. Its inactive camera
+            // projection would otherwise replace the desktop camera matrix every frame.
+            if (cameraRig != null && GetComponent<GTM300RuntimeTuner>() != null)
+            {
+                var manager = cameraRig.GetComponent("ARManager") as Behaviour;
+                if (manager != null) manager.enabled = false;
+                var view = cameraRig.GetComponent<Camera>();
+                if (view != null) view.ResetProjectionMatrix();
+            }
             SetupWearableEyeIfOptical();
 
             Debug.Log($"[GTM300-IMU] 시작. mode={mode} rig={(cameraRig != null ? cameraRig.name : "없음")} " +
@@ -76,20 +85,42 @@ namespace Panacea.GTM300
         }
 
         // ---------------------------------------------------------------------
-        private static void ActivateGlassesDisplay()
-        {
-            if (Application.isEditor) return;
+        private int glassesDisplay;
+        public int OutputDisplay => glassesDisplay;
+        public string[] DisplayNames { get; private set; }
 
-            // ※ MAXST 샘플의 버그(Length > 0 인데 [1] 접근)를 피해 안전하게 검사합니다.
-            if (Display.displays.Length > 1 && !Display.displays[1].active)
+        private void ActivateGlassesDisplay()
+        {
+            DisplayNames = GTM300DeviceSelection.DisplayNames();
+            var args = Environment.GetCommandLineArgs();
+            int selected = GTM300DeviceSelection.ChooseDisplay(DisplayNames, args);
+            if (GTM300PtSmoke.Requested)
             {
-                Display.displays[1].Activate();
-                Debug.Log("[GTM300-IMU] Display 1(글래스) 활성화");
+                Debug.Log($"[PT-DEVICE] displays={DisplayNames.Length} suggested={selected} externalActivated=False");
+                glassesDisplay = Array.IndexOf(args, "-gtmPtEye") >= 0 ? 1 : 0;
+                return;
             }
-            else if (Display.displays.Length <= 1)
-            {
-                Debug.LogWarning("[GTM300-IMU] 디스플레이가 1개뿐입니다. 글래스 연결을 확인하세요.");
-            }
+            bool ptScene = GetComponent<GTM300RuntimeTuner>() != null;
+            if ((!ptScene || Application.isEditor) && Array.IndexOf(args, "-gtmDisplay") < 0)
+                selected = Application.isEditor || DisplayNames.Length > 1 ? 1 : 0;
+            glassesDisplay = selected;
+            if (!Application.isEditor && glassesDisplay > 0 && !Display.displays[glassesDisplay].active)
+                Display.displays[glassesDisplay].Activate();
+            Debug.Log("[GTM300-IMU] Output " + glassesDisplay);
+        }
+
+        // Unity cannot deactivate an external display in place. Allow a single
+        // selection from the PC preview and keep it local to this session.
+        public bool ConnectDisplay(int index)
+        {
+            if (GTM300PtSmoke.Requested || Application.isEditor || glassesDisplay != 0 ||
+                index <= 0 || index >= Display.displays.Length || cameraRig == null) return false;
+            glassesDisplay = index;
+            SetupWearableEyeIfOptical();
+            if (!GTM300EyeLayout.HasEyes) { glassesDisplay = 0; return false; }
+            var display = Display.displays[index];
+            if (!display.active) display.Activate();
+            return true;
         }
 
         /// <summary>카메라 영상을 아예 쓰지 않도록 배경 렌더러를 끕니다.</summary>
@@ -108,6 +139,7 @@ namespace Panacea.GTM300
         /// <summary>Optical See-Through 면 좌/우 눈 카메라를 구성합니다.</summary>
         private void SetupWearableEyeIfOptical()
         {
+            if (glassesDisplay == 0) return;
             try
             {
                 var cfgType = FindType("AbstractConfigurationScriptableObject");
@@ -130,6 +162,8 @@ namespace Panacea.GTM300
                                  ?.Invoke(null, null);
                 devType.GetMethod("SetWearableEye", BindingFlags.Public | BindingFlags.Instance)
                        ?.Invoke(dev, new object[] { cameraRig });
+                foreach (var camera in cameraRig.GetComponentsInChildren<Camera>())
+                    if (camera.name == "EyeLeft" || camera.name == "EyeRight") camera.targetDisplay = glassesDisplay;
 
                 Debug.Log("[GTM300-IMU] SetWearableEye 완료 (좌/우 눈 구성)");
 

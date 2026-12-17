@@ -26,6 +26,12 @@
 .DS_Store
 Thumbs.db
 
+# Local offline Whisper executable and model (installed per development PC)
+/Assets/StreamingAssets/GTM300Whisper/
+/ExternalData/
+/Assets/StreamingAssets/SignVideos/Imported/
+/Assets/StreamingAssets/SignVideos/Imported.meta
+
 # Crash reports
 sysinfo.txt
 *.stacktrace

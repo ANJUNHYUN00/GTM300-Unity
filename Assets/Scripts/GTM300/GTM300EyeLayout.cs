@@ -22,6 +22,11 @@ namespace Panacea.GTM300
         private static Camera eyeLeft, eyeRight;
 
         public static bool HasEyes => Find();
+        internal static Camera OtherActiveEye(Camera reference)
+        {
+            var other = reference == eyeLeft ? eyeRight : reference == eyeRight ? eyeLeft : null;
+            return other != null && other.isActiveAndEnabled ? other : null;
+        }
 
         /// <summary>눈 카메라를 찾아 모드를 적용했으면 true.</summary>
         public static bool Apply(GTM300EyeMode mode)

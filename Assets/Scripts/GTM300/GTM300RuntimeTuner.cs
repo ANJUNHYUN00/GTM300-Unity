@@ -27,9 +27,9 @@ namespace Panacea.GTM300
         public float keywordFontScale = 1.35f;
 
         [Header("Defaults")]
-        public Vector3 defaultAvatarPosition  = new Vector3(0f, -0.05f, 1.6f);
-        public Vector3 defaultCaptionPosition = new Vector3(0f, -0.47f, 1.6f);
-        public float   defaultAvatarScale     = 1f;
+        public Vector3 defaultAvatarPosition  = new Vector3(0f, 0.12f, 1.6f);
+        public Vector3 defaultCaptionPosition = new Vector3(0f, -0.62f, 1.6f);
+        public float   defaultAvatarScale     = 1.08f;
         public float   defaultCaptionScale    = 1f;
         public GTM300EyeMode defaultEyeMode       = GTM300EyeMode.LeftOnly;
         public ComponentMode defaultComponentMode = ComponentMode.AvatarAndCaption;
@@ -45,15 +45,15 @@ namespace Panacea.GTM300
         [Header("Glasses Viewport Layout")]
         [Tooltip("안경 화면 가장자리에서 띄울 안전 여백(0~0.5)입니다.")]
         [Range(0f, 0.45f)] public float viewportHorizontalPadding = 0.10f;
-        [Range(0f, 1f)] public float avatarViewportCenterY = 0.40f;
+        [Range(0f, 1f)] public float avatarViewportCenterY = 0.66f;
         [Range(0.01f, 0.20f)] public float avatarViewportStep = 0.10f;
-        [Range(0.02f, 0.40f)] public float captionViewportGap = 0.15f;
+        [Range(0.02f, 0.60f)] public float captionViewportGap = 0.42f;
         [Range(0.01f, 0.10f)] public float captionViewportGapStep = 0.03f;
         [Tooltip("크기 1단계의 배율 변화량입니다. 가운데는 기본 크기입니다.")]
         public float scaleStep = 0.15f;
 
         [Header("Panel")]
-        public bool showPanel = true;
+        public bool showPanel = false;
         // 저시력 사용자도 1080p 화면에서 편하게 읽고 누를 수 있는 크기입니다.
         public Rect windowRect = new Rect(24, 24, 1000, 960);
 
@@ -61,7 +61,8 @@ namespace Panacea.GTM300
         private Vector3 avatarPos,  captionPos;
         private float   avatarScale = 1f, captionScale = 1f;
         // 0=가장 작음/왼쪽/아래, 2=기본(가운데), 4=가장 큼/오른쪽/위.
-        private int avatarHorizontalLevel = 2, avatarVerticalLevel = 2, avatarSizeLevel = 2;
+        private int avatarHorizontalLevel, avatarVerticalLevel, avatarSizeLevel;
+        internal bool AvatarOnLeft => avatarHorizontalLevel < 2;
         private int captionHorizontalLevel = 2, captionVerticalLevel = 2, captionSizeLevel = 2;
         private GTM300EyeMode eyeMode;
         private ComponentMode componentMode;
@@ -76,6 +77,12 @@ namespace Panacea.GTM300
         private string  message = "";
 
         private GUISkin skin;
+        private Vector2 panelScroll;
+        private int lastWidth, lastHeight;
+        private bool showDevices;
+        private GTM300ImuSceneController output;
+        private GTM300PtFieldCheck fieldCheck;
+        private GTM300SignVideoPlayer.Tempo signTempo;
         private const int WindowId = 30071;
 
         public static string SavePath => Path.Combine(Application.persistentDataPath, "gtm300_layout.json");
@@ -88,6 +95,7 @@ namespace Panacea.GTM300
             public float ax, ay, az, aScale;
             public float cx, cy, cz, cScale;
             public int eyeMode, componentMode, captionMode;
+            public int signTempo;
             public int avatarHorizontalLevel, avatarVerticalLevel, avatarSizeLevel;
             public int captionHorizontalLevel, captionVerticalLevel, captionSizeLevel;
         }
@@ -95,6 +103,7 @@ namespace Panacea.GTM300
         // =====================================================================
         private void Start()
         {
+            output = GetComponent<GTM300ImuSceneController>();
             if (avatarObject  != null) avatarBaseScale  = avatarObject.localScale;
             if (captionObject != null) captionBaseScale = captionObject.localScale;
             if (captionText   != null) baseFontSize     = captionText.fontSize;
@@ -111,9 +120,30 @@ namespace Panacea.GTM300
 
             Load();
             Apply();
+            EnsureVoicePipeline();
+            SetSignTempo(signTempo);
+            fieldCheck = gameObject.AddComponent<GTM300PtFieldCheck>();
 
             Debug.Log($"[GTM300-TUNER] 시작. 저장 위치: {SavePath}");
             LogState("초기값");
+        }
+
+        /// <summary>
+        /// 사진 아바타 씬의 기존 컨트롤러에서도 음성 기능이 빠지지 않도록 보장합니다.
+        /// GTM300RuntimeTuner는 데모 씬에 저장되어 있으므로 자동 부착 실패의 안전망입니다.
+        /// </summary>
+        private void EnsureVoicePipeline()
+        {
+            var offline = GetComponent<GTM300OfflineWhisperStt>();
+            if (offline == null) offline = gameObject.AddComponent<GTM300OfflineWhisperStt>();
+
+            var speech = GetComponent<GTM300KoreanSpeechCaption>();
+            if (speech == null) speech = gameObject.AddComponent<GTM300KoreanSpeechCaption>();
+            if (speech.captionText == null) speech.captionText = captionText;
+            speech.offlineWhisper = offline;
+            offline.speechCaption = speech;
+            speech.enabled = true;
+            speech.InitializeRuntime();
         }
 
         // =====================================================================
@@ -121,11 +151,12 @@ namespace Panacea.GTM300
         // =====================================================================
         private void Update()
         {
-            if (!eyeApplied) ApplyEyeMode();   // 눈 카메라는 SetWearableEye 이후에 생깁니다
+            if (!eyeApplied && Time.frameCount % 30 == 0) ApplyEyeMode();   // 눈 카메라는 SetWearableEye 이후에 생깁니다
 
             // IMU 컨트롤러가 EyeLeft/EyeRight를 Start()에서 만들 수 있으므로,
             // 생성 직후 실제 글래스 투영 기준으로 반드시 한 번 다시 배치합니다.
-            if (!viewportLayoutAppliedAfterEyeCreation && HasActiveEyeCamera())
+            if ((!viewportLayoutAppliedAfterEyeCreation && (HasActiveEyeCamera() || Time.frameCount > 15)) ||
+                lastWidth != Screen.width || lastHeight != Screen.height)
             {
                 Apply();
                 viewportLayoutAppliedAfterEyeCreation = true;
@@ -158,7 +189,12 @@ namespace Panacea.GTM300
 
             if (Input.GetKeyDown(KeyCode.R)) ResetToDefault();
             if (Input.GetKeyDown(KeyCode.S)) Save();
-            if (Input.GetKeyDown(KeyCode.H)) showPanel = !showPanel;
+            if (Input.GetKeyDown(KeyCode.H))
+            {
+                fieldCheck.Close();
+                showPanel = !showPanel;
+                if (showPanel) GetComponent<GTM300KoreanSpeechCaption>()?.FindPreferredMicrophone();
+            }
 
             if (changed) { Apply(); LogState("변경"); }
         }
@@ -189,31 +225,49 @@ namespace Panacea.GTM300
 
         private void ResetLevels()
         {
-            avatarHorizontalLevel = avatarVerticalLevel = avatarSizeLevel = 2;
-            captionHorizontalLevel = captionVerticalLevel = captionSizeLevel = 2;
+            // Start the two canvases on the same lower-left column.
+            avatarHorizontalLevel = avatarVerticalLevel = avatarSizeLevel = 0;
+            captionHorizontalLevel = captionVerticalLevel = 0;
+            captionSizeLevel = 1;
         }
 
         private void SyncValuesFromLevels()
         {
-            captionHorizontalLevel = avatarHorizontalLevel;
-
             var layoutCamera = FindGlassesLayoutCamera();
             if (layoutCamera != null && avatarObject != null && captionObject != null)
             {
-                // GTM300의 실제 EyeLeft 보정 투영을 사용합니다.
-                // 그래서 1=좌측 안전 끝, 3=정중앙, 5=우측 안전 끝이 됩니다.
-                float x = Mathf.Lerp(viewportHorizontalPadding, 1f - viewportHorizontalPadding,
-                                     avatarHorizontalLevel / 4f);
-                float avatarY = Mathf.Clamp01(avatarViewportCenterY +
-                                               (avatarVerticalLevel - 2) * avatarViewportStep);
-                float gap = captionViewportGap +
-                            (captionVerticalLevel - 2) * captionViewportGapStep;
-                float captionY = Mathf.Clamp01(avatarY - Mathf.Max(0.04f, gap));
-
-                avatarPos = LocalPointAtViewport(avatarObject.parent, layoutCamera, x, avatarY,
-                                                 defaultAvatarPosition.z);
-                captionPos = LocalPointAtViewport(captionObject.parent, layoutCamera, x, captionY,
-                                                  defaultCaptionPosition.z);
+                // Size the two world-space canvases against the calibrated projection.
+                float height = Vector3.Distance(layoutCamera.ViewportToWorldPoint(new Vector3(.5f, 1, defaultAvatarPosition.z)),
+                                                layoutCamera.ViewportToWorldPoint(new Vector3(.5f, 0, defaultAvatarPosition.z)));
+                float width = Vector3.Distance(layoutCamera.ViewportToWorldPoint(new Vector3(0, .5f, defaultAvatarPosition.z)),
+                                               layoutCamera.ViewportToWorldPoint(new Vector3(1, .5f, defaultAvatarPosition.z)));
+                float av = Mathf.Min(height*.724f * (1+(avatarSizeLevel-2)*.105f), width*.98f);
+                float cap = Mathf.Min(height*1.02f * (1+(captionSizeLevel-2)*.12f), width*.94f);
+                captionBaseScale = Vector3.one * (cap/1180f);
+                float capEdge = Mathf.Min(.5f, cap*.5f/width + .04f);
+                float cx = Mathf.Lerp(capEdge, 1-capEdge, captionHorizontalLevel/4f);
+                float ch = cap * 310 / 1180 / height;
+                float cy = Mathf.Clamp(.21f + (captionVerticalLevel-2)*captionViewportGapStep, .06f+ch/2, .4f);
+                // Resting fingertips extend down to 6% of the source image.
+                // Keep those pixels above the caption throughout a handoff.
+                float bottom = componentMode == ComponentMode.AvatarOnly ? .04f : cy + ch/2 + .018f;
+                av = Mathf.Min(av, height * (.963f - bottom) / .83f);
+                avatarBaseScale = Vector3.one * (av/864f);
+                float avEdge = Mathf.Min(.5f, Mathf.Max(viewportHorizontalPadding, av*.50f/width));
+                // Equal horizontal settings share a centreline even though
+                // the two panels have very different widths. The caption's
+                // height determines the starting point of the signing space.
+                bool together = componentMode == ComponentMode.AvatarAndCaption;
+                float x = together && avatarHorizontalLevel == captionHorizontalLevel
+                    ? cx : Mathf.Lerp(avEdge, 1-avEdge, avatarHorizontalLevel/4f);
+                float low = bottom + av/height*.44f;
+                float high = .963f - av/height*.39f;
+                float y = avatarVerticalLevel == 0 ? low :
+                    Mathf.Clamp(avatarViewportCenterY-.006f + (avatarVerticalLevel-2)*avatarViewportStep*.5f, low, high);
+                avatarPos = LocalPointAtViewport(avatarObject.parent,layoutCamera,x,y,defaultAvatarPosition.z);
+                captionPos = LocalPointAtViewport(captionObject.parent,layoutCamera,cx,cy,defaultAvatarPosition.z);
+                avatarScale = captionScale = 1;
+                return;
             }
             else
             {
@@ -229,7 +283,7 @@ namespace Panacea.GTM300
             captionScale = Mathf.Max(0.1f, defaultCaptionScale + (captionSizeLevel - 2) * scaleStep);
         }
 
-        private static Camera FindGlassesLayoutCamera()
+        internal static Camera FindGlassesLayoutCamera()
         {
             var leftEye = GameObject.Find("EyeLeft");
             if (leftEye != null)
@@ -243,7 +297,7 @@ namespace Panacea.GTM300
                 var camera = rightEye.GetComponent<Camera>();
                 if (camera != null && camera.enabled) return camera;
             }
-            return Camera.main;
+            return Camera.main ?? GameObject.Find("ARCamera")?.GetComponent<Camera>();
         }
 
         private static bool HasActiveEyeCamera()
@@ -261,36 +315,149 @@ namespace Panacea.GTM300
 
         private static int ClampLevel(int value) => Mathf.Clamp(value, 0, 4);
 
+        // The lens centre is offset from the desktop camera. Matching only
+        // vertical FOV clips the bottom of the caption on the PC. Enclose the
+        // calibrated view at HUD depth without tilting the operator's display
+        // or changing either eye matrix.
+        private static void FitDesktop(Camera desktop, Camera eye, float depth)
+        {
+            desktop.ResetProjectionMatrix();
+            float height = Vector3.Distance(eye.ViewportToWorldPoint(new Vector3(.5f,1,depth)),
+                                            eye.ViewportToWorldPoint(new Vector3(.5f,0,depth)));
+            desktop.fieldOfView = 2 * Mathf.Rad2Deg * Mathf.Atan(height/(2*depth));
+            Vector2 low = Vector2.positiveInfinity, high = Vector2.negativeInfinity;
+            for (int i = 0; i < 4; i++)
+            {
+                var corner = eye.ViewportToWorldPoint(new Vector3(i%2, i/2, depth));
+                Vector2 p = desktop.WorldToViewportPoint(corner);
+                low = Vector2.Min(low, p);
+                high = Vector2.Max(high, p);
+            }
+            Vector2 size = high-low;
+            float scale = .99f / Mathf.Max(1, size.x, size.y);
+            Vector2 offset = (Vector2.one-low-high)*scale;
+            var adjust = Matrix4x4.identity;
+            adjust.m00 = adjust.m11 = scale;
+            adjust.m03 = offset.x;
+            adjust.m13 = offset.y;
+            desktop.projectionMatrix = adjust * desktop.projectionMatrix;
+        }
+
+        // The two calibrated projections have different offsets and a slight tilt.
+        // Fit the union of their projected corners, not just the canvas centre.
+        // Run on layout changes only, so head tracking never triggers a reflow.
+        private static void FitToEyes(Transform target, Camera eye, Rect area, RectTransform caption = null)
+        {
+            if (eye == null || !(target is RectTransform canvas)) return;
+            const float inset = .03f;
+            var other = GTM300EyeLayout.OtherActiveEye(eye);
+            for (int iteration = 0; iteration < 6; ++iteration)
+            {
+                Vector2 low = Vector2.positiveInfinity, high = Vector2.negativeInfinity;
+                float lift = float.NegativeInfinity;
+                void Include(Camera view, Vector3 world, bool bottom)
+                {
+                    Vector2 point = view.WorldToViewportPoint(world);
+                    low = Vector2.Min(low, point);
+                    high = Vector2.Max(high, point);
+                    if (!bottom || caption == null) return;
+                    // The caption has already been moved inside both lenses.
+                    // Measure its top edge at the same projected x as the hands.
+                    var r = caption.rect;
+                    Vector2 a = view.WorldToViewportPoint(caption.TransformPoint(new Vector3(r.xMin, r.yMax)));
+                    Vector2 b = view.WorldToViewportPoint(caption.TransformPoint(new Vector3(r.xMax, r.yMax)));
+                    if (b.x <= a.x) return;
+                    float edge = Mathf.LerpUnclamped(a.y, b.y, (point.x-a.x)/(b.x-a.x));
+                    lift = Mathf.Max(lift, edge + .012f - point.y);
+                }
+                for (int i = 0; i < 4; ++i)
+                {
+                    Vector2 uv = new Vector2(i < 2 ? area.xMin : area.xMax, i % 2 == 0 ? area.yMin : area.yMax);
+                    Vector3 world = canvas.TransformPoint(Rect.NormalizedToPoint(canvas.rect, uv));
+                    Include(eye, world, i % 2 == 0);
+                    if (other != null) Include(other, world, i % 2 == 0);
+                }
+                Vector2 extent = high-low;
+                float largest = Mathf.Max(extent.x, extent.y);
+                if (largest > 1-2*inset)
+                {
+                    canvas.localScale *= (1-2*inset-.005f)/largest;
+                    continue;
+                }
+                float minY = Mathf.Max(lift, inset-low.y), maxY = 1-inset-high.y;
+                if (minY > maxY)
+                {
+                    // Move first when possible. Shrink only when the available
+                    // headroom cannot clear both wrists in the current layout.
+                    canvas.localScale *= Mathf.Max(.5f, 1-(minY-maxY+.004f)/extent.y);
+                    continue;
+                }
+                Vector2 delta = new Vector2(Mathf.Clamp(0, inset-low.x, 1-inset-high.x),
+                                            Mathf.Clamp(0, minY, maxY));
+                if (delta.sqrMagnitude < .0000001f) return;
+                ShiftViewport(canvas, eye, delta);
+            }
+        }
+
+        // The visible signing area includes the lowered and fully extended hands.
+        private static readonly Rect SigningArea = Rect.MinMaxRect(.06f, .06f, .84f, .89f);
+
+        private static void ShiftViewport(Transform target, Camera eye, Vector2 delta)
+        {
+            var centre = eye.WorldToViewportPoint(target.position);
+            target.position += eye.ViewportToWorldPoint(centre + (Vector3)delta) - eye.ViewportToWorldPoint(centre);
+        }
+
         // =====================================================================
         //  반영
         // =====================================================================
         private void Apply()
         {
+            lastWidth = Screen.width;
+            lastHeight = Screen.height;
+            ApplyEyeMode();
             SyncValuesFromLevels();
-
-            if (avatarObject != null)
-            {
-                var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
-                if (photo != null) photo.SetHome(avatarPos);
-                else               avatarObject.localPosition = avatarPos;
-                avatarObject.localScale = avatarBaseScale * avatarScale;
-            }
+            var desktop = Camera.main ?? GameObject.Find("ARCamera")?.GetComponent<Camera>();
+            var eye = FindGlassesLayoutCamera();
+            if (desktop != null && eye != null && eye != desktop)
+                FitDesktop(desktop, eye, defaultAvatarPosition.z);
 
             if (captionObject != null)
             {
                 captionObject.localPosition = captionPos;
                 captionObject.localScale    = captionBaseScale * captionScale;
+                FitToEyes(captionObject, eye, new Rect(0,0,1,1));
+                captionPos = captionObject.localPosition;
                 var canvas = captionObject.GetComponent<Canvas>();
-                if (canvas != null) canvas.worldCamera = FindGlassesLayoutCamera();
+                if (canvas != null) canvas.worldCamera = eye;
+            }
+
+            if (avatarObject != null)
+            {
+                avatarObject.localPosition = avatarPos;
+                avatarObject.localScale = avatarBaseScale * avatarScale;
+                var below = componentMode == ComponentMode.AvatarAndCaption ? captionObject as RectTransform : null;
+                if (below != null && eye != null && avatarHorizontalLevel == captionHorizontalLevel)
+                {
+                    // The calibrated view can shift the two centres by different
+                    // amounts when the caption is fitted inside the lower edge.
+                    float dx = eye.WorldToViewportPoint(below.position).x - eye.WorldToViewportPoint(avatarObject.position).x;
+                    ShiftViewport(avatarObject, eye, new Vector2(dx, 0));
+                }
+                FitToEyes(avatarObject, eye, SigningArea, below);
+                avatarPos = avatarObject.localPosition;
+                var photo = avatarObject.GetComponent<GTM300PhotoAvatar>();
+                if (photo != null) photo.SetHome(avatarPos);
             }
 
             ApplyCaptionContent();
             ApplyComponentMode();
-            ApplyEyeMode();
         }
 
         private void ApplyCaptionContent()
         {
+            var hud = GetComponent<GTM300GlassHud>();
+            if (hud != null) { hud.SetMode(IsKeywordCaptionMode); return; }
             if (captionText == null) return;
             captionText.text = CaptionDisplayText;
             captionText.fontSize = captionMode == CaptionMode.Keywords
@@ -303,15 +470,13 @@ namespace Panacea.GTM300
 
         /// <summary>음성 자막 모듈도 키워드 모드일 때 이 문구를 유지하도록 사용합니다.</summary>
         public bool IsKeywordCaptionMode => captionMode == CaptionMode.Keywords;
-        public string CaptionDisplayText => IsKeywordCaptionMode ? keywords : fullSentence;
+        public string CaptionDisplayText => GTM300TextUtil.Caption(IsKeywordCaptionMode ? keywords : fullSentence);
 
         /// <summary>STT 키워드 추출 결과를 보관하고, 키워드 표시 중이면 즉시 자막을 갱신합니다.</summary>
         public void SetExtractedKeywords(string extractedKeywords, string fallbackSourceText)
         {
             string next = string.IsNullOrWhiteSpace(extractedKeywords) ? fallbackSourceText : extractedKeywords;
-            if (string.IsNullOrWhiteSpace(next)) return;
-
-            keywords = next.Trim();
+            keywords = next?.Trim() ?? "";
             if (IsKeywordCaptionMode) ApplyCaptionContent();
         }
 
@@ -329,17 +494,35 @@ namespace Panacea.GTM300
         /// </summary>
         private void ApplyEyeMode() { eyeApplied = GTM300EyeLayout.Apply(eyeMode); }
 
+        internal void TestLayout(GTM300EyeMode eyes, int horizontal, int vertical, int size, bool opposite)
+        {
+            if (!GTM300PtSmoke.Requested) return;
+            eyeMode = eyes;
+            avatarHorizontalLevel = horizontal;
+            avatarVerticalLevel = vertical;
+            captionHorizontalLevel = opposite ? 4-horizontal : horizontal;
+            captionVerticalLevel = opposite ? 4-vertical : vertical;
+            avatarSizeLevel = captionSizeLevel = size;
+            Apply();
+        }
+
+        internal void PreviewDevices()
+        {
+            if (GTM300PtSmoke.Requested) showPanel = showDevices = true;
+        }
+
         // =====================================================================
         //  저장 / 불러오기
         // =====================================================================
-        public void Save()
+        internal SavedLayout CurrentLayout()
         {
-            var s = new SavedLayout
+            return new SavedLayout
             {
-                version = 3,
+                version = 4,
                 ax = avatarPos.x,  ay = avatarPos.y,  az = avatarPos.z,  aScale = avatarScale,
                 cx = captionPos.x, cy = captionPos.y, cz = captionPos.z, cScale = captionScale,
                 eyeMode = (int)eyeMode, componentMode = (int)componentMode, captionMode = (int)captionMode,
+                signTempo = (int)signTempo,
                 avatarHorizontalLevel = avatarHorizontalLevel,
                 avatarVerticalLevel = avatarVerticalLevel,
                 avatarSizeLevel = avatarSizeLevel,
@@ -347,10 +530,13 @@ namespace Panacea.GTM300
                 captionVerticalLevel = captionVerticalLevel,
                 captionSizeLevel = captionSizeLevel,
             };
+        }
 
+        public void Save()
+        {
             try
             {
-                File.WriteAllText(SavePath, JsonUtility.ToJson(s, true));
+                File.WriteAllText(SavePath, JsonUtility.ToJson(CurrentLayout(), true));
                 message = "저장 완료";
                 Debug.Log($"[GTM300-TUNER] 저장 완료 → {SavePath}");
             }
@@ -373,6 +559,7 @@ namespace Panacea.GTM300
         /// <summary>기본값으로 되돌리고 즉시 반영합니다.</summary>
         public void ResetToDefault()
         {
+            SetSignTempo(GTM300SignVideoPlayer.Tempo.Adaptive);
             avatarPos    = defaultAvatarPosition;
             captionPos   = defaultCaptionPosition;
             avatarScale  = defaultAvatarScale;
@@ -400,22 +587,26 @@ namespace Panacea.GTM300
             catch { return null; }
         }
 
-        private void Load()
+        private void Load() => RestoreLayout(ReadSaved());
+
+        internal void RestoreLayout(SavedLayout s)
         {
-            var s = ReadSaved();
             if (s == null) { Debug.Log("[GTM300-TUNER] 저장된 값 없음 → 기본값 사용"); return; }
 
             // 1~2 버전은 왼쪽 하단을 원점으로 사용했습니다.
             // 새 안경 화면 좌표 방식에선 의미가 달라 자동 적용하지 않습니다.
-            if (s.version < 3)
+            if (s.version < 4)
             {
-                Debug.Log("[GTM300-TUNER] 이전 레이아웃은 무시하고 새 화면 중앙 기준을 사용합니다.");
+                Debug.Log("[GTM300-TUNER] 이전 저장 형식이므로 기본 배치를 사용합니다.");
                 return;
             }
 
             eyeMode       = (GTM300EyeMode)Mathf.Clamp(s.eyeMode, 0, 2);
             componentMode = (ComponentMode)Mathf.Clamp(s.componentMode, 0, 2);
             captionMode   = (CaptionMode)Mathf.Clamp(s.captionMode, 0, 1);
+            // Layouts written before tempo controls omit this field (zero = adaptive).
+            SetSignTempo(s.signTempo >= 0 && s.signTempo <= (int)GTM300SignVideoPlayer.Tempo.Slow
+                ? (GTM300SignVideoPlayer.Tempo)s.signTempo : GTM300SignVideoPlayer.Tempo.Adaptive);
             eyeApplied = false;
 
             if (s.version >= 2)
@@ -454,7 +645,12 @@ namespace Panacea.GTM300
 
             EnsureSkin();
             GUI.skin = skin;
-            windowRect = GUI.Window(WindowId, windowRect, DrawWindow, "아바타 · 자막 표시와 배치");
+            windowRect.width = Mathf.Clamp(Screen.width - 24, 1, 1000);
+            windowRect.height = Mathf.Clamp(Screen.height - 24, 1, 960);
+            windowRect.x = Mathf.Clamp(windowRect.x, 0, Screen.width-windowRect.width);
+            windowRect.y = Mathf.Clamp(windowRect.y, 0, Screen.height-windowRect.height);
+            windowRect = GUILayout.Window(WindowId, windowRect, DrawWindow, "아바타와 자막 설정",
+                GUILayout.Width(windowRect.width), GUILayout.Height(windowRect.height));
             GUI.skin = null;
         }
 
@@ -472,10 +668,79 @@ namespace Panacea.GTM300
             skin.window.padding = new RectOffset(28, 28, 54, 28);
         }
 
+        internal void SetSignTempo(GTM300SignVideoPlayer.Tempo tempo)
+        {
+            signTempo = tempo;
+            var player = GetComponent<GTM300GlassHud>()?.Player;
+            if (player != null) player.Pace = tempo;
+        }
+
         private void DrawWindow(int id)
         {
             bool changed = false;
+            panelScroll = GUILayout.BeginScrollView(panelScroll, false, true);
 
+            var speech = GetComponent<GTM300KoreanSpeechCaption>();
+            if (speech != null)
+            {
+                bool listening = speech.IsListening;
+                GUILayout.BeginHorizontal();
+                var previousVoiceColor = GUI.backgroundColor;
+                GUI.backgroundColor = listening
+                    ? new Color(0.85f, 0.28f, 0.25f)
+                    : new Color(0.16f, 0.62f, 0.93f);
+                if (GUILayout.Button(listening ? "마이크 중지" : "마이크 시작", GUILayout.Height(58)))
+                {
+                    if (listening) speech.EndListening();
+                    else speech.BeginListening();
+                }
+                GUI.backgroundColor = previousVoiceColor;
+                if (GUILayout.Button(showDevices ? "장치 설정 닫기" : "화면과 마이크 선택", GUILayout.Height(58)))
+                {
+                    showDevices = !showDevices;
+                    if (showDevices) speech.FindPreferredMicrophone();
+                }
+                GUILayout.EndHorizontal();
+                if (speech.offlineWhisper != null && speech.offlineWhisper.IsRecording)
+                    InputMeter(speech.offlineWhisper);
+                GUILayout.Label(speech.StatusMessage, new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+                if (showDevices) changed |= DevicePanel(speech);
+                if (GUILayout.Button("10문장 현장 점검 열기    F9", GUILayout.Height(54)))
+                    fieldCheck.Open();
+                if (speech.useOfflineWhisper && speech.offlineWhisper != null)
+                {
+                    var engine = speech.offlineWhisper;
+                    GUILayout.Space(10);
+                    GUILayout.Label("음성 인식 어휘", SectionStyle());
+                    var wasEnabled = GUI.enabled;
+                    GUI.enabled = wasEnabled && engine.CanChangeVocabulary;
+                    GUILayout.BeginHorizontal();
+                    if (ChoiceButton(!engine.StudyVocabulary, "일반 PT", 54)) engine.StudyVocabulary = false;
+                    if (ChoiceButton(engine.StudyVocabulary, "지정 10문장", 54)) engine.StudyVocabulary = true;
+                    GUILayout.EndHorizontal();
+                    GUI.enabled = wasEnabled;
+                    GUILayout.Label(!engine.CanChangeVocabulary ? "음성 처리가 끝나면 바꿀 수 있어요." :
+                        engine.StudyVocabulary ? "바벨 용어를 우선합니다. 발 동작을 설명할 때는 일반 PT를 선택하세요." :
+                        "시연할 때는 지정 10문장을 선택하세요.",
+                        new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+                }
+                GUILayout.Space(14);
+            }
+
+            GUILayout.Label("수어 재생 속도", SectionStyle());
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Adaptive, "자동 조절", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Adaptive);
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Steady, "일정하게", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Steady);
+            if (ChoiceButton(signTempo == GTM300SignVideoPlayer.Tempo.Slow, "천천히", 54))
+                SetSignTempo(GTM300SignVideoPlayer.Tempo.Slow);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(signTempo == GTM300SignVideoPlayer.Tempo.Adaptive
+                ? "다음 동작부터 말하는 속도에 맞춥니다."
+                : "다음 동작부터 선택한 속도를 유지합니다. 연속 발화에서는 수어가 늦어질 수 있어요.",
+                new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true });
+            GUILayout.Space(14);
             GUILayout.Label("무엇을 표시할까요?", SectionStyle());
             GUILayout.BeginHorizontal();
             if (ChoiceButton(componentMode == ComponentMode.AvatarAndCaption, "아바타 + 자막", 58))
@@ -536,20 +801,11 @@ namespace Panacea.GTM300
             int vertical = av ? avatarVerticalLevel : captionVerticalLevel;
             int size = av ? avatarSizeLevel : captionSizeLevel;
 
-            if (av)
-            {
-                changed |= FiveStepRow("좌우 위치 (화면 전체)", new[] { "왼쪽 끝", "왼쪽", "가운데", "오른쪽", "오른쪽 끝" }, ref horizontal);
-            }
-            else
-            {
-                GUILayout.Label("좌우 위치   아바타와 함께 이동", SectionStyle());
-            }
+            changed |= FiveStepRow("좌우 위치", new[] { "왼쪽 끝", "왼쪽", "가운데", "오른쪽", "오른쪽 끝" }, ref horizontal);
             GUILayout.Space(14);
             changed |= FiveStepRow(
-                av ? "상하 위치" : "아바타와의 간격",
-                av
-                    ? new[] { "아래", "조금 아래", "가운데", "조금 위", "위" }
-                    : new[] { "가깝게", "조금 가깝게", "기본", "조금 멀리", "멀리" },
+                "상하 위치",
+                new[] { "아래", "조금 아래", "가운데", "조금 위", "위" },
                 ref vertical);
             GUILayout.Space(14);
             changed |= FiveStepRow("크기", new[] { "작게", "조금 작게", "기본", "조금 크게", "크게" }, ref size);
@@ -581,12 +837,79 @@ namespace Panacea.GTM300
             GUILayout.Space(16);
             var small = new GUIStyle(GUI.skin.label) { fontSize = 18, wordWrap = true };
             small.normal.textColor = new Color(0.62f, 0.62f, 0.62f);
-            GUILayout.Label("아바타의 좌우 5단계는 화면 왼쪽 끝부터 오른쪽 끝까지입니다. 자막은 항상 아바타 바로 아래를 따라갑니다.", small);
-            GUILayout.Label("키보드: Tab 대상 전환 · M 표시 모드 · K 자막 내용 · ←→↑↓ 단계 이동 · [ / ] 크기 · S 저장 · R 기본값 · H 패널 숨기기", small);
+            GUILayout.Label("아바타와 자막의 위치와 크기는 각각 5단계로 조정할 수 있습니다.", small);
+            GUILayout.Label("Tab 대상 전환    M 표시 모드    K 자막 내용    ←→↑↓ 이동    [ / ] 크기    S 저장    R 기본값    H 닫기", small);
 
+            GUILayout.EndScrollView();
             if (changed) { Apply(); LogState("패널"); }
 
             GUI.DragWindow(new Rect(0, 0, windowRect.width, 28));
+        }
+
+        private static void InputMeter(GTM300OfflineWhisperStt engine)
+        {
+            string mode = !engine.adaptToRoom ? "고정 감도" : engine.RoomLevelReady ? "자동 감도" : "주변 소리 확인 중";
+            GUILayout.Label(engine.ActiveMicrophone + "    " + mode);
+            var bar = GUILayoutUtility.GetRect(1, 10, GUILayout.ExpandWidth(true));
+            Color before = GUI.color;
+            GUI.color = new Color(.15f,.22f,.32f);
+            GUI.DrawTexture(bar, Texture2D.whiteTexture);
+            float threshold = Mathf.Max(.0001f, engine.DetectionThreshold);
+            GUI.color = engine.InputLevel >= threshold ? new Color(.35f,1f,.82f) : new Color(.50f,.64f,.75f);
+            GUI.DrawTexture(new Rect(bar.x, bar.y, bar.width*Mathf.Clamp01(engine.InputLevel/(threshold*4)), bar.height), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(bar.x+bar.width*.25f, bar.y, 2, bar.height), Texture2D.whiteTexture);
+            GUI.color = before;
+        }
+
+        private bool DevicePanel(GTM300KoreanSpeechCaption speech)
+        {
+            bool changed = false;
+            if (output != null)
+            {
+                GUILayout.Label(output.OutputDisplay == 0 ? "출력 화면    PC" : "출력 화면    " + output.OutputDisplay, SectionStyle());
+                if (output.OutputDisplay == 0 && Display.displays.Length > 1)
+                {
+                    GUILayout.Label("글라스를 연결한 화면을 선택하세요. 다른 화면으로 변경하려면 앱을 다시 시작하세요.");
+                    for (int i = 1; i < Display.displays.Length; i++)
+                    {
+                        var display = Display.displays[i];
+                        string name = i < output.DisplayNames.Length ? output.DisplayNames[i] : "";
+                        if (!GUILayout.Button($"화면 {i}    {name}    {display.systemWidth} × {display.systemHeight}", GUILayout.Height(48))) continue;
+                        changed = output.ConnectDisplay(i);
+                        message = changed ? "글라스 출력 시작" : "글라스 출력을 시작할 수 없습니다.";
+                    }
+                }
+                else if (output.OutputDisplay == 0)
+                    GUILayout.Label("보조 화면이 없습니다. Windows에서 화면을 확장한 후 다시 실행하세요.");
+                else
+                {
+                    GUILayout.BeginHorizontal();
+                    if (ChoiceButton(eyeMode == GTM300EyeMode.LeftOnly, "왼쪽 눈", 48)) { eyeMode = GTM300EyeMode.LeftOnly; changed = true; }
+                    if (ChoiceButton(eyeMode == GTM300EyeMode.RightOnly, "오른쪽 눈", 48)) { eyeMode = GTM300EyeMode.RightOnly; changed = true; }
+                    if (ChoiceButton(eyeMode == GTM300EyeMode.Stereo, "양안 SBS", 48)) { eyeMode = GTM300EyeMode.Stereo; changed = true; }
+                    GUILayout.EndHorizontal();
+                }
+            }
+            var engine = speech.offlineWhisper;
+            if (engine == null || !speech.useOfflineWhisper) return changed;
+            GUILayout.Label("마이크 입력", SectionStyle());
+            if (GUILayout.Button("입력 장치 다시 찾기    F5", GUILayout.Height(46))) speech.RefreshMicrophoneStatus();
+            if (engine.IsRecording) GUILayout.Label("입력 변경은 마이크를 중지한 후 가능합니다. 흰 선을 넘으면 음성으로 감지합니다.");
+            bool wasEnabled = GUI.enabled;
+            GUI.enabled = wasEnabled && !engine.IsRecording;
+            GUILayout.BeginHorizontal();
+            if (ChoiceButton(engine.adaptToRoom, "주변 소리에 맞춰 감지", 46)) engine.adaptToRoom = true;
+            if (ChoiceButton(!engine.adaptToRoom, "고정 감도", 46)) engine.adaptToRoom = false;
+            GUILayout.EndHorizontal();
+            string auto = string.IsNullOrEmpty(speech.PreferredMicrophoneDevice)
+                ? speech.requireGlassesMicrophone ? "글라스 입력 연결 필요" : "Windows 기본 입력"
+                : speech.PreferredMicrophoneDevice;
+            if (ChoiceButton(string.IsNullOrEmpty(engine.microphoneDevice), "자동    " + auto, 46)) engine.microphoneDevice = "";
+            foreach (string device in speech.InputDevices)
+                if (ChoiceButton(engine.microphoneDevice == device, device, 46)) engine.microphoneDevice = device;
+            GUI.enabled = wasEnabled;
+            return changed;
         }
 
         private static GUIStyle SectionStyle()

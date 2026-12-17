@@ -8,12 +8,23 @@
 //  그래서 에디터 타임에 폰트를 묶지 않고, 실행 시점에 OS 에서 가져옵니다.
 // -----------------------------------------------------------------------------
 using UnityEngine;
+using System.Text.RegularExpressions;
 
 namespace Panacea.GTM300
 {
     public static class GTM300TextUtil
     {
         private static Font cached;
+        // Keep decimal points and sentence punctuation. Replace middle dots between
+        // words with one space so adjacent Korean words don't run together.
+        private static readonly Regex MiddleDots = new Regex(
+            @"[ \t]*[·ㆍ•∙⋅・‧･·⸱][·ㆍ•∙⋅・‧･·⸱ \t]*");
+
+        public static string Caption(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return MiddleDots.Replace(text, " ").Trim();
+        }
 
         /// <summary>한글이 되는 OS 폰트를 우선 찾습니다. 실패하면 설치된 아무 폰트나 씁니다.</summary>
         public static Font GetFont()

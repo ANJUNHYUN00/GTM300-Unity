@@ -47,14 +47,14 @@ namespace Panacea.GTM300
             int receiverCount = 0;
             foreach (var behaviour in FindObjectsOfType<MonoBehaviour>())
             {
-                if (behaviour == this) continue;
+                if (behaviour == this || !behaviour.isActiveAndEnabled) continue;
                 if (!(behaviour is IGTM300SpeechResultConsumer consumer)) continue;
 
                 consumer.ReceiveSpeechResult(result);
                 receiverCount++;
             }
 
-            Debug.Log($"[GTM300-SPEECH] 결과 전달: \"{result.Text}\" source={source}, receivers={receiverCount}");
+            Debug.Log($"[GTM300-SPEECH] source={source}, receivers={receiverCount}");
         }
     }
 }
