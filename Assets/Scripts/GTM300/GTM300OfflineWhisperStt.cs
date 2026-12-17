@@ -199,7 +199,9 @@ namespace Panacea.GTM300
                     continue;
                 }
                 bool backgroundOnly = false;
-                bool voiced = adaptToRoom ? gate.Observe(rms, voiceThreshold, out backgroundOnly) : rms >= voiceThreshold;
+                bool voiced = adaptToRoom
+                    ? gate.Observe(rms, voiceThreshold, out backgroundOnly, block, rate, channels)
+                    : rms >= voiceThreshold;
                 if (backgroundOnly && first >= 0 && total-first <= rate*.26f)
                 {
                     ResetSegment();
@@ -207,20 +209,21 @@ namespace Panacea.GTM300
                 }
                 if (voiced)
                 {
+                    long onset = total-step - (adaptToRoom ? gate.LeadBlocks*step : 0);
                     // Speech can resume while a possible ending is still decoding. Remember
                     // exactly where it resumed so the new frames don't get dropped or replayed.
                     if (preview && worker != null && tentativeEnd == last && tentativeEnd >= 0)
                     {
-                        if (total-step-last >= rate*SplitAfter)
+                        if (onset-last >= rate*SplitAfter)
                         {
-                            resumedAt = total-step;
+                            resumedAt = onset;
                             voiceBeforePause = voiceFrames;
                         }
                         else CancelPreview(); // Still the same word or clause.
                     }
                     if (first < 0)
                     {
-                        first = total-step;
+                        first = onset;
                         nextPreview = first + (int)(rate*partialMinimumAudioSeconds);
                     }
                     last = total;
